@@ -52,7 +52,59 @@ test('New Promaxx persists separately from Promaxx/base prices and is returned b
   assert.equal(reloaded.body.products.find(row => row[skuColumn] === '003').new_promaxx_price, 70)
   assert.ok(reloaded.body.products.every(row => row['*ราคาสินค้า'] === 122 && row.promaxx_price === 100))
   assert.ok(route.state.reads.every(columns => columns.includes('new_promaxx_price') || columns === `"${skuColumn}"`))
-  assert.ok(route.state.writes.every(write => Object.keys(write.patch).join() === 'new_promaxx_price'))
+  assert.ok(route.state.writes.every(write => Object.keys(write.patch).join() === 'new_promaxx_price,new_promaxx_updated_at'))
+  assert.ok(route.state.writes.every(write => Number.isFinite(Date.parse(write.patch.new_promaxx_updated_at))))
+})
+
+function loadStatsRoute(products, options = {}) {
+  const queries = []
+  const supabase = { from(table) {
+    assert.equal(table, 'products')
+    const query = { columns: null, notNull: false, order: null, limit: null }
+    queries.push(query)
+    const result = () => {
+      if (query.columns === 'หมวดหมู่สินค้า (CATEGORIES)' || query.columns === '"หมวดหมู่สินค้า (CATEGORIES)"') return { data: products }
+      if (options.latestError) return { data: null, error: { message: 'column does not exist' } }
+      const saved = products.filter(row => row.new_promaxx_updated_at).sort((a, b) => Date.parse(b.new_promaxx_updated_at) - Date.parse(a.new_promaxx_updated_at))
+      return { data: saved.slice(0, query.limit ?? saved.length).map(row => ({ new_promaxx_updated_at: row.new_promaxx_updated_at })), error: null }
+    }
+    const chain = {
+      select(columns) { query.columns = columns.replace(/^"|"$/g, ''); return chain },
+      not(column, operator, value) { query.notNull = column === 'new_promaxx_updated_at' && operator === 'is' && value === null; return chain },
+      eq() { return chain },
+      order(column, { ascending }) { query.order = [column, ascending]; return chain },
+      limit(count) { query.limit = count; return chain },
+      then(resolve, reject) { return Promise.resolve(result()).then(resolve, reject) },
+    }
+    return chain
+  } }
+  const filename = fileURLToPath(new URL('../app/api/stats/route.ts', import.meta.url))
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
+  const routeModule = { exports: {} }
+  const requireMock = name => name === '../../../lib/supabase' ? { supabase } : name === 'next/server' ? { NextResponse: { json: (body, options = {}) => ({ body, ...options }) } } : requireDependency(name)
+  new Function('require', 'exports', 'module', code)(requireMock, routeModule.exports, routeModule)
+  return { GET: routeModule.exports.GET, queries }
+}
+
+test('stats return the newest R05.105 save time, null before any save, and keep category counts if that lookup fails', async () => {
+  const rows = [
+    { ...product('001'), 'หมวดหมู่สินค้า (CATEGORIES)': 'ยา', new_promaxx_updated_at: '2026-11-29T03:00:00.000Z' },
+    { ...product('002'), 'หมวดหมู่สินค้า (CATEGORIES)': 'ยา', new_promaxx_updated_at: '2026-11-30T02:15:00.000Z' },
+    { ...product('003'), 'หมวดหมู่สินค้า (CATEGORIES)': 'เครื่องสำอาง', new_promaxx_updated_at: null },
+  ]
+  const latest = await loadStatsRoute(rows).GET({ url: 'https://app.test/api/stats' })
+  assert.equal(latest.body.success, true)
+  assert.equal(latest.body.totalProducts, 3)
+  assert.deepEqual(latest.body.sheets, [{ name: 'ยา', count: 2 }, { name: 'เครื่องสำอาง', count: 1 }])
+  assert.equal(latest.body.newPromaxxUpdatedAt, '2026-11-30T02:15:00.000Z')
+
+  const never = await loadStatsRoute([{ ...product('001'), 'หมวดหมู่สินค้า (CATEGORIES)': 'ยา', new_promaxx_updated_at: null }]).GET({ url: 'https://app.test/api/stats' })
+  assert.equal(never.body.newPromaxxUpdatedAt, null)
+
+  const missingColumn = await loadStatsRoute(rows, { latestError: true }).GET({ url: 'https://app.test/api/stats' })
+  assert.equal(missingColumn.body.success, true)
+  assert.equal(missingColumn.body.newPromaxxUpdatedAt, null)
+  assert.deepEqual(missingColumn.body.sheets, latest.body.sheets)
 })
 
 test('SKU lookup also includes persisted New Promaxx, preserving leading zeroes and missing values', async () => {

@@ -141,11 +141,12 @@ export async function POST(req: NextRequest) {
     }
 
     const skuColumn = '"รหัสสินค้า (SKU NUMBER)"'
+    const calculatedAt = new Date().toISOString()
     let updated = 0
     for (let offset = 0; offset < entries.length; offset += 10) {
       const results = await Promise.all(entries.slice(offset, offset + 10).map(async ([sku, price]) => {
         const { data, error } = await supabase.from('products')
-          .update({ new_promaxx_price: price }).eq(skuColumn, sku).select(skuColumn).maybeSingle()
+          .update({ new_promaxx_price: price, new_promaxx_updated_at: calculatedAt }).eq(skuColumn, sku).select(skuColumn).maybeSingle()
         return error?.message ?? (data ? null : `SKU ${sku} was not updated`)
       }))
       updated += results.filter(error => error === null).length

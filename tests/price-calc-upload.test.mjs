@@ -31,6 +31,7 @@ function harness(skus, failSave = false) {
     setShowPriceCalcModal: () => {},
     setPriceCalcResults: value => { state.results = value },
     setProducts: update => { state.products = update(state.products) },
+    loadStats: async () => {},
     decodeCsv: engine.exports.decodeCsv,
     parseEngineCsv: engine.exports.parseEngineCsv,
     fetch: async (url, options) => {

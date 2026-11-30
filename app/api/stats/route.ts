@@ -21,9 +21,19 @@ export async function GET(req: NextRequest) {
 
   const sheets = Object.entries(categoryCount).map(([name, count]) => ({ name, count }))
 
+  // Newest R05.105 save across all products. A read error (for example before the
+  // migration adds the column) must not hide the category summary.
+  const { data: latest, error: latestError } = await supabase
+    .from('products')
+    .select('new_promaxx_updated_at')
+    .not('new_promaxx_updated_at', 'is', null)
+    .order('new_promaxx_updated_at', { ascending: false })
+    .limit(1)
+
   return NextResponse.json({
     success: true,
     totalProducts: data.length,
-    sheets
+    sheets,
+    newPromaxxUpdatedAt: latestError ? null : (latest?.[0]?.new_promaxx_updated_at ?? null),
   })
 }
