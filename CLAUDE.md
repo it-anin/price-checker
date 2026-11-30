@@ -104,7 +104,8 @@ lib/
 
 | ฟังก์ชัน | คำอธิบาย |
 |---|---|
-| `handleGrabCheck(file, branch)` | อ่าน GRAB CSV → sync branch → เทียบราคากับ DB → modal |
+| `handleGrabCheck(file, branch)` | อ่าน GRAB CSV (B=ชื่อ, C=ราคา, I=SKU) → sync branch → เทียบราคากับ DB → เทียบชื่อ (แสดงรายการที่ต่างกันเพื่อยืนยัน) → modal |
+| `confirmGrabNameUpdate()` | บันทึกชื่อจาก GRAB ลง DB เฉพาะรายการที่ติ๊กและยืนยัน ผ่าน PATCH /api/products (ทีละ 10 รายการขนาน) |
 | `handlePriceCalcUpload(file)` | อ่าน R05.105 CSV → คำนวณราคา Grab (×0.95×1.20×1.07 ปัดขึ้น) |
 | `handlePriceCalcGrabUpload(file)` | อ่าน GRAB CSV สำหรับเทียบราคาใน price calc modal |
 | `handleMmeVsGrabCheck()` | เทียบ MME Excel กับ GRAB CSV ทั้ง 3 สาขา |
@@ -130,7 +131,7 @@ D = Math.ceil(B × 1.07)   ← ราคาขาย Grab
 
 | ไฟล์ | Format | คอลัมน์สำคัญ |
 |---|---|---|
-| Grab_menu | CSV | Col C (index 2) = ราคา, Col I (index 8) = SKU, เริ่มจาก row 3 |
+| Grab_menu | CSV | Col B (index 1) = ชื่อสินค้า (ใช้เฉพาะตอนยืนยันอัปเดตชื่อ), Col C (index 2) = ราคา, Col I (index 8) = SKU, เริ่มจาก row 3 |
 | GM MME | Excel (.xlsx) | Col A=ประเภท, B=ชื่อ, C=ใบอนุญาต, D=ราคา, E=SKU, F=รูป, G=หมวดหมู่ |
 | R05.105 | CSV | Col B=SKU, Col D=1 (หน่วยขาย), Col F=0 (ระดับ), Col G=ราคาระดับ 0 |
 | Import Excel | Excel (multi-sheet) | Header detection อัตโนมัติ 10 แถวแรก |

@@ -47,7 +47,7 @@ Repository: `it-anin/price-checker`, branch `main`. Next.js 16, React 19, TypeSc
 
 | Action | Persistence |
 |---|---|
-| Import GRAB SRC/KKL/SSS | Immediately syncs membership and `src_price` / `kkl_price` / `sss_price`. Use full menus: absent SKUs lose that branch. |
+| Import GRAB SRC/KKL/SSS | Immediately syncs membership and `src_price` / `kkl_price` / `sss_price`. Use full menus: absent SKUs lose that branch. Product names are never written on import; `handleGrabCheck()` only lists rows whose Grab name (col B, normalized: trimmed, collapsed spaces) differs from `*ชื่อสินค้า (NAME)` for SKUs in that file. `confirmGrabNameUpdate()` saves only checked rows via `PATCH /api/products` (`{sku, '*ชื่อสินค้า (NAME)'}`), 10 concurrent; blank Grab names are skipped; failures are listed by SKU. Names are global per SKU, so one confirmed upload affects all branches. |
 | Compare Promaxx | Immediately saves `promaxx_price`, not the base price. |
 | Calculate/update DB price | Calculation saves `new_promaxx_price`; explicit Update writes the base price. Formula: `ceil(level0 × 0.95 × 1.20 × 1.07)`. |
 | GM MME vs GRAB comparison | Browser-only comparison and exports. |
@@ -61,7 +61,7 @@ Repository: `it-anin/price-checker`, branch `main`. Next.js 16, React 19, TypeSc
 
 | Input | Current reader contract |
 |---|---|
-| GRAB Menu prices | C=price, I=SKU, data from record 3. |
+| GRAB Menu prices | C=price, I=SKU, B=product name (used only for the confirmed name sync), data from record 3. |
 | Approved GRAB stock template | A=StoreID, C=ITEMNAME, D=ITEMCODE/SKU, E=CURRENTSTOCK, F=MAXSTOCK, P=ITEMSTATUS. No selling price. |
 | R01.102 stock report | E=SKU, G=quantity; skip leading G=`CF_QUANTITY` header. Names `src.csv` / `sss.csv` / `kkl.csv`, case-insensitive. Alternative source: live MSSQL via `stockReportFromRows()` (same `StockReport`). |
 | R05.103 Promaxx prices | B=SKU, E=`5` filter, G=price. |
