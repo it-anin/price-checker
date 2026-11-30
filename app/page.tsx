@@ -122,6 +122,9 @@ export default function Home() {
   const [showGrabModal, setShowGrabModal] = useState(false)
   const [grabMismatchProducts, setGrabMismatchProducts] = useState<Product[]>([])
   const [grabSource, setGrabSource] = useState<'GRAB'>('GRAB')
+  const [grabNameDiffs, setGrabNameDiffs] = useState<GrabNameDiff[]>([])
+  const [grabNameSaving, setGrabNameSaving] = useState(false)
+  const [grabNameMessage, setGrabNameMessage] = useState('')
   const [grabSearch, setGrabSearch] = useState('')
   const [grabShowOnlyMismatch, setGrabShowOnlyMismatch] = useState(true)
   const [grabEdits, setGrabEdits] = useState<Record<string, number>>({})
@@ -1434,11 +1437,61 @@ function renderBranchFlag(value: any) {
 }
 
 
+// ชื่อสินค้าที่ต่างจาก DB และรอการยืนยันก่อนบันทึก
+type GrabNameDiff = { sku: string; dbName: string; grabName: string; checked: boolean }
+
+// ทำให้ชื่อเทียบกันได้: ตัดช่องว่างหัวท้ายและยุบช่องว่างซ้ำ
+function normalizeProductName(value: unknown) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim()
+}
+
+// บันทึกชื่อจาก GRAB ลง DB เฉพาะรายการที่ผู้ใช้ติ๊กและกดยืนยัน (ทีละ 10 รายการขนาน)
+async function confirmGrabNameUpdate() {
+  const targets = grabNameDiffs.filter(d => d.checked)
+  if (targets.length === 0) return
+
+  setGrabNameSaving(true)
+  setGrabNameMessage('')
+  const failed: string[] = []
+
+  for (let i = 0; i < targets.length; i += 10) {
+    const batch = targets.slice(i, i + 10)
+    const errors = await Promise.all(batch.map(async d => {
+      try {
+        const res = await fetch('/api/products', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sku: d.sku, '*ชื่อสินค้า (NAME)': d.grabName })
+        })
+        const json = await res.json()
+        return json.success ? null : d.sku
+      } catch {
+        return d.sku
+      }
+    }))
+    failed.push(...errors.filter((sku): sku is string => sku !== null))
+  }
+
+  const failedSet = new Set(failed)
+  const savedDiffs = targets.filter(d => !failedSet.has(d.sku))
+  const savedNames = new Map(savedDiffs.map(d => [d.sku, d.grabName]))
+
+  // อัปเดตชื่อในตารางผลลัพธ์ทันที และเอารายการที่บันทึกแล้วออกจากรายการรอยืนยัน
+  setGrabResults(prev => prev.map(r => savedNames.has(r.sku) ? { ...r, name: savedNames.get(r.sku) } : r))
+  setGrabNameDiffs(prev => prev.filter(d => !savedNames.has(d.sku)))
+  setGrabNameMessage(failed.length
+    ? `บันทึกสำเร็จ ${savedDiffs.length} | ไม่สำเร็จ ${failed.length}: ${failed.join(', ')}`
+    : `บันทึกชื่อสำเร็จ ${savedDiffs.length} รายการ`)
+  setGrabNameSaving(false)
+}
+
 async function handleGrabCheck(file: File, branch: 'src' | 'kkl' | 'sss') {
   setGrabSource('GRAB')
   setStatus(`กำลังตรวจสอบราคา GRAB ${branch.toUpperCase()}...`)
   setShowGrabModal(true)
   setGrabResults([])
+  setGrabNameDiffs([])
+  setGrabNameMessage('')
 
   const text = await file.text()
   const clean = text.replace(/^\uFEFF/, '')
@@ -1452,14 +1505,17 @@ async function handleGrabCheck(file: File, branch: 'src' | 'kkl' | 'sss') {
     return
   }
 
-  // Col I (index 8) = SKU, Col C (index 2) = ราคา, เริ่มจาก row 3 (index 2)
+  // Col I (index 8) = SKU, Col C (index 2) = ราคา, Col B (index 1) = ชื่อสินค้า, เริ่มจาก row 3 (index 2)
   const grabMap: Record<string, number> = {}
+  const grabNameMap: Record<string, string> = {}
   for (let i = 2; i < rows.length; i++) {
     const row = rows[i]
     if (!row || row.length < 9) continue
     const sku = row[8]?.trim()
     const price = parsePriceRobust(row[2])
+    const grabName = normalizeProductName(row[1])
     if (sku && price !== null) grabMap[sku] = price
+    if (sku && grabName) grabNameMap[sku] = grabName
   }
 
   if (Object.keys(grabMap).length === 0) {
@@ -1527,6 +1583,18 @@ async function handleGrabCheck(file: File, branch: 'src' | 'kkl' | 'sss') {
   const mismatch = matched_results.filter((r: any) => !r.matched)
   const mismatchSkus = new Set(mismatch.map((r: any) => r.sku))
   setGrabMismatchProducts(data.products.filter((p: Product) => mismatchSkus.has(p['รหัสสินค้า (SKU NUMBER)'])))
+
+  // เทียบชื่อสินค้า: ชื่อใน Grab (คอลัมน์ B) กับชื่อใน DB — ให้ผู้ใช้ตรวจและกดยืนยันก่อนบันทึก
+  const nameDiffs = data.products
+    .map((p: Product) => {
+      const sku = p['รหัสสินค้า (SKU NUMBER)']
+      const grabName = grabNameMap[sku]
+      const dbName = normalizeProductName(p['*ชื่อสินค้า (NAME)'])
+      if (!grabName || grabName === dbName) return null
+      return { sku, dbName, grabName, checked: true }
+    })
+    .filter(Boolean) as GrabNameDiff[]
+  setGrabNameDiffs(nameDiffs)
 
   // แสดงผลใน modal ทันที
   setGrabResults(results)
@@ -2833,6 +2901,66 @@ async function confirmUpdatePrices() {
           </span>
         </div>
       )}
+
+      {/* ชื่อสินค้าไม่ตรงกับ DB — ต้องติ๊กและกดยืนยันก่อนบันทึก */}
+      {grabNameDiffs.length > 0 && !grabResults[0]?.error && (() => {
+        const checkedCount = grabNameDiffs.filter(d => d.checked).length
+        const allChecked = checkedCount === grabNameDiffs.length
+        return (
+          <div style={{ padding: '10px 20px', background: 'var(--pc-soft)', borderBottom: '1px solid var(--pc-line)', fontSize: 12 }}>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+              <strong>ชื่อสินค้าใน GRAB ต่างจาก DB: {grabNameDiffs.length} รายการ</strong>
+              <button
+                type="button"
+                onClick={() => setGrabNameDiffs(prev => prev.map(d => ({ ...d, checked: !allChecked })))}
+                disabled={grabNameSaving}
+                style={{ ...btnStyle, padding: '4px 10px' }}
+              >
+                {allChecked ? 'ยกเลิกเลือกทั้งหมด' : 'เลือกทั้งหมด'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmGrabNameUpdate()}
+                disabled={grabNameSaving || checkedCount === 0}
+                style={{ ...btnStyle, padding: '4px 10px', background: 'var(--pc-accent)', color: '#fff', opacity: grabNameSaving || checkedCount === 0 ? 0.5 : 1 }}
+              >
+                {grabNameSaving ? 'กำลังบันทึก...' : `ยืนยันอัปเดตชื่อ (${checkedCount})`}
+              </button>
+              {grabNameMessage && <span style={{ color: 'var(--pc-ink)' }}>{grabNameMessage}</span>}
+            </div>
+            <div style={{ maxHeight: 180, overflowY: 'auto', background: '#fff', border: '1px solid var(--pc-line)', borderRadius: 4 }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr style={{ background: 'var(--pc-bg)', position: 'sticky', top: 0 }}>
+                    <th style={th}>เลือก</th>
+                    <th style={th}>SKU</th>
+                    <th style={th}>ชื่อเดิมใน DB</th>
+                    <th style={th}>ชื่อใหม่จาก GRAB</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {grabNameDiffs.map(d => (
+                    <tr key={d.sku}>
+                      <td style={td}>
+                        <input
+                          type="checkbox"
+                          aria-label={`เลือกอัปเดตชื่อ ${d.sku}`}
+                          checked={d.checked}
+                          disabled={grabNameSaving}
+                          onChange={e => setGrabNameDiffs(prev => prev.map(x => x.sku === d.sku ? { ...x, checked: e.target.checked } : x))}
+                        />
+                      </td>
+                      <td style={{ ...td, color: 'var(--pc-ink)' }}><strong>{d.sku}</strong></td>
+                      <td style={{ ...td, color: 'var(--pc-muted)' }}>{d.dbName || '(ว่าง)'}</td>
+                      <td style={{ ...td, color: 'var(--pc-ink)', fontWeight: 600 }}>{d.grabName}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Table */}
       <div style={{ overflowY: 'auto', flex: 1 }} className="pc-modal-body">
