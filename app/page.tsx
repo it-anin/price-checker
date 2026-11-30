@@ -2518,6 +2518,11 @@ async function confirmUpdatePrices() {
     const check = pendingAutoPrices.get(entry.sku)
     return comparePendingPrices(check?.prices[pendingTab], check?.promaxx) === 'diff'
   }).length
+  // Display-only comparison with the R05.105 formula; it does not change membership or holds.
+  const pendingFormulaMismatchCount = pendingRows.filter(entry => {
+    const check = pendingAutoPrices.get(entry.sku)
+    return comparePendingPrices(check?.prices[pendingTab], check?.formula) === 'diff'
+  }).length
 
   return (
     <div className="pc-app">
@@ -2606,25 +2611,27 @@ async function confirmUpdatePrices() {
               <label className="pn-input-label" htmlFor="pending-sku-input">SKU ที่ต้องการเพิ่ม<span>ขึ้นบรรทัดใหม่ หรือคั่นด้วย , ; | และ Tab · Enter เพิ่ม · Shift+Enter ขึ้นบรรทัดใหม่</span></label>
               <div className="pn-add-input"><textarea id="pending-sku-input" rows={3} disabled={!pendingCanEdit} placeholder={grabAdminUser ? 'กรอกหรือวาง SKU หลายรายการ...' : 'เข้าสู่ระบบเพื่อเพิ่มรายการ PENDING'} value={pendingInput} onChange={event => setPendingInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); addPendingSkus() } }} /><button className="pc-button pc-button-primary" disabled={!pendingCanEdit || !pendingInput.trim()} onClick={addPendingSkus}>{engineBusy === 'pending' ? 'กำลังบันทึก...' : '+ ADD'}</button></div>
             </div>
-            <p className="pn-price-note">ราคา GRAB ใช้ข้อมูลที่นำเข้าจากแต่ละสาขา · PROMAXX เป็นราคาขายอ้างอิง · DB / Cloud เป็นราคาสำหรับตรวจสอบบน Cloud</p>
+            <p className="pn-price-note">ราคา GRAB ใช้ข้อมูลที่นำเข้าจากแต่ละสาขา · PROMAXX เป็นราคาขายอ้างอิง · DB / Cloud เป็นราคาสำหรับตรวจสอบบน Cloud · สูตร R05.105 แสดงเทียบเพื่อ Export ปรับราคา GRAB เท่านั้น ไม่เพิ่มหรือนำรายการออกจาก PENDING</p>
             {pendingDbPrices.error && <p className="pe-error" role="alert">{pendingDbPrices.error}</p>}
             <div className="pn-tabs" role="tablist" aria-label="สาขาของ PENDING">{ENGINE_BRANCHES.map((branch, index) => <button key={branch} id={`pending-tab-${branch}`} role="tab" type="button" aria-selected={pendingTab === branch} aria-controls="pending-table-panel" tabIndex={pendingTab === branch ? 0 : -1} className={pendingTab === branch ? 'is-active' : ''} onClick={() => selectPendingBranch(branch)} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? ENGINE_BRANCHES[0] : event.key === 'End' ? ENGINE_BRANCHES[2] : ENGINE_BRANCHES[(index + (event.key === 'ArrowRight' ? 1 : 2)) % 3]; selectPendingBranch(next); document.getElementById(`pending-tab-${next}`)?.focus() } }}>{branch.toUpperCase()} <span>({pendingCounts[index]})</span></button>)}</div>
             <div id="pending-table-panel" role="tabpanel" aria-labelledby={`pending-tab-${pendingTab}`}>
               <h3 className="pn-manual-heading">PENDING · {pendingTab.toUpperCase()} <span className="pc-count">{pendingRows.length} SKUs</span></h3>
               <p className="pn-legend">สาเหตุแสดงที่มาของรายการ · SKU เดียวรวมเป็นหนึ่งแถวต่อสาขา · นำออกจาก PENDING เพื่อยกเลิกพักขายเฉพาะสาขานี้</p>
               {pendingMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับ PROMAXX {pendingMismatchCount} SKU</p>}
-              <div className="pn-table-scroll"><table className="pn-table" aria-label={`รายการ PENDING ${pendingTab.toUpperCase()}`}><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingTab.toUpperCase()}</th><th>PROMAXX</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>
+              {pendingFormulaMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับสูตร R05.105 {pendingFormulaMismatchCount} SKU</p>}
+              <div className="pn-table-scroll"><table className="pn-table" aria-label={`รายการ PENDING ${pendingTab.toUpperCase()}`}><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingTab.toUpperCase()}</th><th>PROMAXX</th><th>สูตร R05.105</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>
                 {pendingRows.map(entry => {
                   const branch = pendingTab.toUpperCase() as 'SRC' | 'SSS' | 'KKL'
                   const check = pendingAutoPrices.get(entry.sku)
                   const automatic = entry.autoPriceBranches?.includes(branch)
                   const manual = pendingManualBranches(entry).includes(branch)
                   const reason = automatic ? `${check?.states[pendingTab] === 'diff' ? 'ราคาไม่ตรง' : 'รอตรวจราคา'}${manual ? ' + เพิ่มเอง' : ''}` : 'เพิ่มเอง'
-                  const grab = check?.prices[pendingTab], database = pendingDbPrices.loaded ? pendingDbPrices.prices.get(entry.sku) : undefined, promax = check?.promaxx
+                  const grab = check?.prices[pendingTab], database = pendingDbPrices.loaded ? pendingDbPrices.prices.get(entry.sku) : undefined, promax = check?.promaxx, formula = check?.formula
                   const promaxDiff = comparePendingPrices(grab, promax) === 'diff'
-                  return <tr key={entry.sku} data-pending-sku={entry.sku} className={promaxDiff ? 'pn-row-mismatch' : ''}><td><code>{entry.sku}</code></td><td>{entry.name || check?.name || <span className="pn-no-name">ยังไม่พบชื่อสินค้า</span>}</td><td>{pendingPriceText(pendingDbPrices.loaded, database)}</td><td>{pendingPriceText(pendingAutoStatus.loaded, grab)}{promaxDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับ PROMAXX">≠</span>}</td><td className={promaxDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, promax)}</td><td><span className={`pn-reason${automatic ? ' is-automatic' : ''}`}>{reason}</span></td><td><button className="pn-delete" disabled={!pendingCanEdit} aria-label={`นำ ${entry.sku} ออกจาก PENDING เฉพาะ ${pendingTab.toUpperCase()}`} onClick={() => void editPending({ kind: 'resolveBranch', sku: entry.sku, branch: pendingTab, prices: pendingPricePair(check, pendingTab) })}>นำออกจาก PENDING</button></td></tr>
+                  const formulaDiff = comparePendingPrices(grab, formula) === 'diff'
+                  return <tr key={entry.sku} data-pending-sku={entry.sku} className={promaxDiff ? 'pn-row-mismatch' : ''}><td><code>{entry.sku}</code></td><td>{entry.name || check?.name || <span className="pn-no-name">ยังไม่พบชื่อสินค้า</span>}</td><td>{pendingPriceText(pendingDbPrices.loaded, database)}</td><td>{pendingPriceText(pendingAutoStatus.loaded, grab)}{promaxDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับ PROMAXX">≠</span>}</td><td className={promaxDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, promax)}</td><td className={formulaDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, formula)}{formulaDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับสูตร R05.105">≠</span>}</td><td><span className={`pn-reason${automatic ? ' is-automatic' : ''}`}>{reason}</span></td><td><button className="pn-delete" disabled={!pendingCanEdit} aria-label={`นำ ${entry.sku} ออกจาก PENDING เฉพาะ ${pendingTab.toUpperCase()}`} onClick={() => void editPending({ kind: 'resolveBranch', sku: entry.sku, branch: pendingTab, prices: pendingPricePair(check, pendingTab) })}>นำออกจาก PENDING</button></td></tr>
                 })}
-                {!pendingRows.length && <tr><td colSpan={7}>{pendingLoading ? 'กำลังโหลด PENDING...' : pendingError ? 'ยังอ่านรายการไม่ได้ กรุณาโหลดใหม่' : `ไม่มีรายการ PENDING สำหรับ ${pendingTab.toUpperCase()}`}</td></tr>}
+                {!pendingRows.length && <tr><td colSpan={8}>{pendingLoading ? 'กำลังโหลด PENDING...' : pendingError ? 'ยังอ่านรายการไม่ได้ กรุณาโหลดใหม่' : `ไม่มีรายการ PENDING สำหรับ ${pendingTab.toUpperCase()}`}</td></tr>}
               </tbody></table></div>
             </div>
             <p className="pn-footer-note">จำนวนรวมนับ SKU ที่ยังอยู่ใน PENDING ไม่ซ้ำทุกสาขา รวม WRD/ONN เดิม · รายการที่นำออกจะไม่กลับมาจากคู่ราคาเดิม แม้รีเฟรชหรือ RUN · หากคู่ราคาเปลี่ยนและยังไม่ตรงกัน ระบบจะเพิ่มกลับให้ตรวจใหม่</p>

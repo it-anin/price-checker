@@ -199,6 +199,24 @@ test('ADD/DELETE changes stock suppression for that branch only', () => {
 const product = (sku, values = {}) => ({ 'รหัสสินค้า (SKU NUMBER)': sku, '*ชื่อสินค้า (NAME)': 'สินค้า '+sku, branch: 'src,kkl,sss', promaxx_price: '100', src_price: '100', kkl_price: '100', sss_price: '100', ...values })
 const syncPrices = (entries, products) => pending.mutatePendingEntries(entries, { kind: 'syncPrices', checks: pending.buildPendingPriceChecks(products, parsePrice) })
 
+test('R05.105 formula is display-only: the same scan gives the same PENDING membership with or without it', () => {
+  const rows = [
+    product('001', { promaxx_price: '122', src_price: '122', kkl_price: '122', sss_price: '122' }),
+    product('002', { promaxx_price: '100', src_price: '90', kkl_price: '100', sss_price: '100' }),
+    product('003', { promaxx_price: '100', src_price: '100', kkl_price: '100', sss_price: '100' }),
+  ]
+  const formulas = { '001': '150', '002': '90', '003': null }
+  const withFormula = rows.map(row => ({ ...row, new_promaxx_price: formulas[row['รหัสสินค้า (SKU NUMBER)']] }))
+  const checks = pending.buildPendingPriceChecks(withFormula, parsePrice)
+  assert.equal(checks.get('001').formula, 150)
+  assert.equal(checks.get('002').formula, 90)
+  assert.equal(checks.get('003').formula, undefined)
+  // 002 matches its formula but differs from PROMAXX, so PROMAXX alone still places it in PENDING.
+  assert.deepEqual(checks.get('002').states, { src: 'diff', sss: 'same', kkl: 'same' })
+  assert.deepEqual(syncPrices([], withFormula).entries, syncPrices([], rows).entries)
+  assert.deepEqual(syncPrices([], withFormula).entries.map(entry => [entry.sku, entry.branches]), [['002', ['SRC']]])
+})
+
 test('automatic price checks compare all three offered branches to Promaxx, using rounded cents and valid zero prices', () => {
   const checks = pending.buildPendingPriceChecks([
     product('001', { src_price: '฿1,000.00', kkl_price: '99.99', sss_price: '100.004', '*ราคาสินค้า': '900' }),

@@ -18,6 +18,8 @@ export interface PendingPriceCheck {
   name: string
   prices: Partial<Record<EngineBranch, number>>
   promaxx?: number
+  // R05.105 formula price (new_promaxx_price). Display-only: membership uses promaxx alone.
+  formula?: number
   states: Record<EngineBranch, 'same' | 'diff' | 'na'>
 }
 export type PendingMutation =
@@ -108,6 +110,7 @@ export function buildPendingPriceChecks(products: Record<string, unknown>[], par
     const sku = normalizeStockSku(product['รหัสสินค้า (SKU NUMBER)'])
     if (!sku) continue
     const promaxx = finitePrice(String(product.promaxx_price ?? ''), parse) ?? undefined
+    const formula = finitePrice(String(product.new_promaxx_price ?? ''), parse) ?? undefined
     const prices: PendingPriceCheck['prices'] = {}, states = {} as PendingPriceCheck['states']
     const branches = String(product.branch ?? '').split(',').map(branch => branch.trim().toLowerCase())
     for (const branch of ENGINE_BRANCHES) {
@@ -116,7 +119,7 @@ export function buildPendingPriceChecks(products: Record<string, unknown>[], par
       if (present && price !== null) prices[branch] = price
       states[branch] = comparePendingPrices(prices[branch], promaxx)
     }
-    checks.set(sku, { sku, name: String(product['*ชื่อสินค้า (NAME)'] ?? '').trim(), prices, promaxx, states })
+    checks.set(sku, { sku, name: String(product['*ชื่อสินค้า (NAME)'] ?? '').trim(), prices, promaxx, formula, states })
   }
   return checks
 }

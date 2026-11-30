@@ -30,7 +30,7 @@ test('automatic pending scan fetches beyond the first 1000 SKUs in stable order,
   assert.equal(response.body.success, true)
   assert.equal(response.body.products.length, 1001)
   assert.deepEqual(reads.map(read => read.range), [[0, 999], [1000, 1999]])
-  assert.ok(reads.every(read => read.order === '"รหัสสินค้า (SKU NUMBER)"' && read.columns.includes('promaxx_price')))
+  assert.ok(reads.every(read => read.order === '"รหัสสินค้า (SKU NUMBER)"' && read.columns.includes('promaxx_price') && read.columns.includes('new_promaxx_price')))
   assert.equal(response.body.products[1000].sss, true)
   assert.equal(response.body.products[1000].kkl, true)
   assert.equal(response.headers['Cache-Control'], 'no-store')
