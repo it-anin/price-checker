@@ -2,7 +2,7 @@ import { ENGINE_BRANCHES, ENGINE_STORES, normalizeStockSku, parseEngineCsv, vali
 
 export const PENDING_BRANCHES = ['SRC', 'SSS', 'KKL', 'WRD', 'ONN'] as const
 export type PendingBranch = typeof PENDING_BRANCHES[number]
-// formulaCents is absent in pairs closed before the R05.105 formula was compared. Those stay closed on GRAB/PROMAXX alone.
+// formulaCents is absent in pairs closed before the R05.105 formula was compared. Those match on GRAB alone.
 export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null; formulaCents?: number | null }
 export interface PendingSkuEntry {
   [key: string]: unknown
@@ -19,7 +19,7 @@ export interface PendingPriceCheck {
   name: string
   prices: Partial<Record<EngineBranch, number>>
   promaxx?: number
-  // R05.105 formula price (new_promaxx_price). Display-only: membership uses promaxx alone.
+  // R05.105 formula price (new_promaxx_price). This is what holds a branch; promaxx is a reference only.
   formula?: number
   states: Record<EngineBranch, 'same' | 'diff' | 'na'>
 }
@@ -51,10 +51,10 @@ export function pendingPricePair(check: PendingPriceCheck | undefined, branch: E
   }
 }
 
-// A legacy pair without formulaCents matches on GRAB and PROMAXX alone.
+// Holds follow GRAB against the R05.105 formula, so closures compare GRAB and the formula. PROMAXX is recorded for
+// reference only and never reopens a closure. A legacy pair without formulaCents predates the formula and matches on GRAB alone.
 export function pendingPairMatches(resolved: PendingPricePair, pair: PendingPricePair): boolean {
-  return resolved.grabCents === pair.grabCents && resolved.promaxxCents === pair.promaxxCents
-    && (!('formulaCents' in resolved) || resolved.formulaCents === pair.formulaCents)
+  return resolved.grabCents === pair.grabCents && (!('formulaCents' in resolved) || resolved.formulaCents === pair.formulaCents)
 }
 
 export function normalizePendingEntries(value: unknown): PendingSkuEntry[] {
@@ -191,10 +191,10 @@ export function mutatePendingEntries(entries: PendingSkuEntry[], mutation: Pendi
           delete entry!.resolvedPrices![branch]
           changed = true
         }
-        // PROMAXX and the R05.105 formula each hold a branch when they differ. A missing PROMAXX comparison keeps an
-        // existing hold, as before. A missing formula neither holds nor blocks a release.
-        const formula = comparePendingPrices(check.prices[branch], check.formula)
-        return check.states[branch] === 'diff' || formula === 'diff' || (check.states[branch] === 'na' && before.includes(branch.toUpperCase() as PendingBranch))
+        // Only GRAB against the R05.105 formula holds a branch. PROMAXX is a display reference and never holds or releases.
+        // A missing GRAB price keeps an existing hold. A SKU without a formula has nothing to compare, so it holds nothing.
+        const grab = check.prices[branch]
+        return comparePendingPrices(grab, check.formula) === 'diff' || (grab === undefined && before.includes(branch.toUpperCase() as PendingBranch))
       }).map(branch => branch.toUpperCase() as PendingBranch)
       if (entry?.resolvedPrices && !Object.keys(entry.resolvedPrices).length) delete entry.resolvedPrices
       if (automatic.length === before.length && automatic.every(branch => before.includes(branch))) continue

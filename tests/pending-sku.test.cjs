@@ -196,29 +196,38 @@ test('ADD/DELETE changes stock suppression for that branch only', () => {
   assert.equal(engine.parseEngineCsv(output.content).rows[1][4], '5')
 })
 
-const product = (sku, values = {}) => ({ 'รหัสสินค้า (SKU NUMBER)': sku, '*ชื่อสินค้า (NAME)': 'สินค้า '+sku, branch: 'src,kkl,sss', promaxx_price: '100', src_price: '100', kkl_price: '100', sss_price: '100', ...values })
+// The R05.105 formula is what holds a branch. Unless a test sets it, it mirrors promaxx_price, so these fixtures exercise
+// the same membership mechanics as before. Tests that need a PROMAXX-only difference set new_promaxx_price explicitly.
+const product = (sku, values = {}) => {
+  const row = { 'รหัสสินค้า (SKU NUMBER)': sku, '*ชื่อสินค้า (NAME)': 'สินค้า '+sku, branch: 'src,kkl,sss', promaxx_price: '100', src_price: '100', kkl_price: '100', sss_price: '100', ...values }
+  if (!('new_promaxx_price' in values)) row.new_promaxx_price = row.promaxx_price
+  return row
+}
 const syncPrices = (entries, products) => pending.mutatePendingEntries(entries, { kind: 'syncPrices', checks: pending.buildPendingPriceChecks(products, parsePrice) })
 
-test('R05.105 formula holds a branch like PROMAXX: either difference adds it, and a missing formula neither holds nor blocks a release', () => {
+test('the R05.105 formula alone holds a branch: a PROMAXX-only difference does not, and a SKU without a formula holds nothing', () => {
   const aligned = (sku, values = {}) => product(sku, { promaxx_price: '122', src_price: '122', kkl_price: '122', sss_price: '122', ...values })
   const check = pending.buildPendingPriceChecks([aligned('001', { new_promaxx_price: '150' })], parsePrice).get('001')
   assert.equal(check.formula, 150)
   assert.deepEqual(check.states, { src: 'same', sss: 'same', kkl: 'same' })
   const entries = syncPrices([], [
-    aligned('001', { new_promaxx_price: '150' }), // formula differs from GRAB on every branch
-    aligned('002', { promaxx_price: '999' }),     // PROMAXX differs on every branch
-    aligned('003', { new_promaxx_price: '122' }), // matches both
-    aligned('004', { new_promaxx_price: null }),  // no formula: not held
+    aligned('001', { new_promaxx_price: '150' }),                       // formula differs from GRAB on every branch: held
+    aligned('002', { promaxx_price: '999', new_promaxx_price: '122' }), // only PROMAXX differs: not held
+    aligned('003', { promaxx_price: '999', new_promaxx_price: '150' }), // formula differs as well: held
+    aligned('004', { promaxx_price: '999', new_promaxx_price: null }),  // no formula: not held
   ]).entries
-  assert.deepEqual(entries.map(entry => [entry.sku, entry.branches]), [['001', ['SRC', 'SSS', 'KKL']], ['002', ['SRC', 'SSS', 'KKL']]])
-  // Once the formula matches GRAB again, the formula hold is released (002 is not in this scan, so it stays).
-  assert.deepEqual(syncPrices(entries, [aligned('001', { new_promaxx_price: '122' })]).entries.map(entry => entry.sku), ['002'])
+  assert.deepEqual(entries.map(entry => [entry.sku, entry.branches]), [['001', ['SRC', 'SSS', 'KKL']], ['003', ['SRC', 'SSS', 'KKL']]])
+  // Once GRAB matches the formula again, 001 is released. 003 is not in this scan, so it stays.
+  assert.deepEqual(syncPrices(entries, [aligned('001', { new_promaxx_price: '122' })]).entries.map(entry => entry.sku), ['003'])
 })
 
-test('a missing PROMAXX comparison keeps an existing hold, while a missing formula does not block a PROMAXX release', () => {
+test('a missing GRAB price keeps an existing hold, and a SKU whose formula is missing has its hold released', () => {
   const aligned = (values = {}) => product('005', { promaxx_price: '122', src_price: '122', kkl_price: '122', sss_price: '122', ...values })
-  const held = syncPrices([], [aligned({ promaxx_price: '999' })]).entries
-  assert.deepEqual(syncPrices(held, [aligned({ promaxx_price: '', new_promaxx_price: '122' })]).entries.map(entry => entry.sku), ['005'])
+  const held = syncPrices([], [aligned({ new_promaxx_price: '150' })]).entries
+  assert.deepEqual(held[0].branches, ['SRC', 'SSS', 'KKL'])
+  // GRAB is unavailable for SRC, so that hold cannot be verified and is kept. The other branches still compare.
+  assert.ok(syncPrices(held, [aligned({ new_promaxx_price: '150', src_price: '' })]).entries[0].branches.includes('SRC'))
+  // Without a formula nothing holds the branch, so the existing hold is released.
   assert.deepEqual(syncPrices(held, [aligned({ new_promaxx_price: null })]).entries, [])
 })
 
@@ -232,7 +241,7 @@ test('closing stores the formula pair: a changed formula reopens the branch, whi
   const reopened = syncPrices(entries, [aligned({ new_promaxx_price: '160' })]).entries[0]
   assert.ok(reopened.branches.includes('SRC'))
   assert.equal(reopened.resolvedPrices?.src, undefined)
-  // A legacy pair stays closed on GRAB and PROMAXX alone; SSS and KKL still follow the formula.
+  // A legacy pair stays closed on GRAB alone; SSS and KKL still follow the formula.
   const legacy = normalize([{ sku: '008', name: '', branches: [], manualBranches: [], autoPriceBranches: [], resolvedPrices: { src: { grabCents: 12200, promaxxCents: 12200 } } }])
   const legacyResult = syncPrices(legacy, [product('008', { promaxx_price: '122', src_price: '122', kkl_price: '122', sss_price: '122', new_promaxx_price: '150' })]).entries[0]
   assert.deepEqual(legacyResult.branches, ['SSS', 'KKL'])
@@ -272,11 +281,14 @@ test('automatic and manual origins coexist for one SKU and resolve independently
   assert.deepEqual(normalize(JSON.stringify(entries)), entries)
 })
 
-test('resolved auto-only entries disappear, while missing prices, absent branches and missing products never release pending', () => {
+test('resolved auto-only entries disappear; a missing GRAB price or an absent branch keeps its hold, and a missing formula releases it', () => {
   let entries = syncPrices([], [product('001', { src_price: 110, sss_price: 120 }), product('002', { kkl_price: 80 })]).entries
   assert.equal(syncPrices(entries, [product('001', { src_price: 110, sss_price: 120 }), product('002', { kkl_price: 80 })]).changed, false)
-  const missing = syncPrices(entries, [product('001', { branch: 'sss', src_price: null, promaxx_price: '' })])
-  assert.equal(missing.changed, false); assert.deepEqual(missing.entries, entries)
+  // An absent branch (SRC) and a missing GRAB price (SSS) keep their existing holds.
+  const unverified = syncPrices(entries, [product('001', { branch: 'sss', sss_price: null, new_promaxx_price: '100' })])
+  assert.equal(unverified.changed, false); assert.deepEqual(unverified.entries, entries)
+  // A missing formula holds nothing, so 001's existing holds are released. 002 is not in this scan, so it stays.
+  assert.deepEqual(syncPrices(entries, [product('001', { src_price: 110, sss_price: 120, new_promaxx_price: null })]).entries.map(entry => entry.sku), ['002'])
   entries = syncPrices(entries, [product('001', { src_price: 100, sss_price: 120 }), product('002')]).entries
   assert.equal(entries.length, 1); assert.deepEqual(entries[0].branches, ['SSS'])
   assert.deepEqual(syncPrices(entries, [product('001')]).entries, [])
@@ -326,7 +338,7 @@ test('closing a branch removes both sources, keeps other branches/metadata and s
   assert.deepEqual(closed.entries[0].branches, ['SSS', 'WRD'])
   assert.deepEqual(closed.entries[0].manualBranches, ['WRD'])
   assert.deepEqual(closed.entries[0].autoPriceBranches, ['SSS'])
-  assert.deepEqual(closed.entries[0].resolvedPrices.src, { grabCents: 11000, promaxxCents: 10000, formulaCents: null })
+  assert.deepEqual(closed.entries[0].resolvedPrices.src, { grabCents: 11000, promaxxCents: 10000, formulaCents: 10000 })
   assert.equal(closed.entries[0].note, true)
   const writes = state.writes
   await source.savePendingMutation({ kind: 'syncPrices', checks })
@@ -351,25 +363,27 @@ test('a fully closed SKU remains outside stock suppression after JSON reload, wh
   assert.equal(syncPrices(reloaded, [product('00001', { src_price: 110 })]).changed, false)
 })
 
-test('changed GRAB or Promaxx prices reopen only differing branches; a verified match clears the old resolution', () => {
-  const check = pending.buildPendingPriceChecks([product('001', { src_price: 110 })], parsePrice).get('001')
-  const initial = syncPrices([], [product('001', { src_price: 110 })]).entries
+test('changed GRAB or formula prices reopen the closed branch; a PROMAXX-only change does not; a verified match clears the old resolution', () => {
+  const check = pending.buildPendingPriceChecks([product('001', { src_price: 110, new_promaxx_price: '100' })], parsePrice).get('001')
+  const initial = syncPrices([], [product('001', { src_price: 110, new_promaxx_price: '100' })]).entries
   const closed = pending.mutatePendingEntries(initial, { kind: 'resolveBranch', sku: '001', branch: 'src', prices: pending.pendingPricePair(check, 'src') }).entries
-  for (const prices of [{ src_price: 111 }, { src_price: 110, promaxx_price: 101 }]) {
+  // PROMAXX is a reference only, so changing it alone leaves the closure in place.
+  assert.equal(syncPrices(closed, [product('001', { src_price: 110, promaxx_price: '101', new_promaxx_price: '100' })]).entries.some(entry => entry.branches.includes('SRC')), false)
+  for (const prices of [{ src_price: 111, new_promaxx_price: '100' }, { src_price: 110, new_promaxx_price: '101' }]) {
     const reopened = syncPrices(closed, [product('001', prices)]).entries[0]
     assert.ok(reopened.branches.includes('SRC'))
     assert.equal(reopened.resolvedPrices?.src, undefined)
   }
-  const matched = syncPrices(closed, [product('001')])
+  const matched = syncPrices(closed, [product('001', { src_price: 100, new_promaxx_price: '100' })])
   assert.deepEqual(matched.entries, [])
-  assert.ok(syncPrices(matched.entries, [product('001', { src_price: 110 })]).entries[0].branches.includes('SRC'))
+  assert.ok(syncPrices(matched.entries, [product('001', { src_price: 110, new_promaxx_price: '100' })]).entries[0].branches.includes('SRC'))
 })
 
 test('closing uses rounded cents, preserves valid zero and handles missing price pairs until prices become available', () => {
   const check = pending.buildPendingPriceChecks([product('001', { src_price: 0, promaxx_price: 0.1 })], parsePrice).get('001')
   let entries = syncPrices([], [product('001', { src_price: 0, promaxx_price: 0.1 })]).entries
   entries = pending.mutatePendingEntries(entries, { kind: 'resolveBranch', sku: '001', branch: 'src', prices: pending.pendingPricePair(check, 'src') }).entries
-  assert.deepEqual(entries[0].resolvedPrices.src, { grabCents: 0, promaxxCents: 10, formulaCents: null })
+  assert.deepEqual(entries[0].resolvedPrices.src, { grabCents: 0, promaxxCents: 10, formulaCents: 10 })
   assert.equal(syncPrices(entries, [product('001', { src_price: 0.001, promaxx_price: 0.1001 })]).changed, false)
   let missing = normalize([{ sku: 'UNKNOWN', branches: ['SRC'] }])
   missing = pending.mutatePendingEntries(missing, { kind: 'resolveBranch', sku: 'UNKNOWN', branch: 'src', prices: pending.pendingPricePair(undefined, 'src') }).entries
