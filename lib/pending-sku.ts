@@ -2,7 +2,8 @@ import { ENGINE_BRANCHES, ENGINE_STORES, normalizeStockSku, parseEngineCsv, vali
 
 export const PENDING_BRANCHES = ['SRC', 'SSS', 'KKL', 'WRD', 'ONN'] as const
 export type PendingBranch = typeof PENDING_BRANCHES[number]
-export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null }
+// formulaCents is absent in pairs closed before the R05.105 formula was compared. Those match on GRAB alone.
+export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null; formulaCents?: number | null }
 export interface PendingSkuEntry {
   [key: string]: unknown
   sku: string
@@ -18,6 +19,8 @@ export interface PendingPriceCheck {
   name: string
   prices: Partial<Record<EngineBranch, number>>
   promaxx?: number
+  // R05.105 formula price (new_promaxx_price). This is what holds a branch; promaxx is a reference only.
+  formula?: number
   states: Record<EngineBranch, 'same' | 'diff' | 'na'>
 }
 export type PendingMutation =
@@ -37,13 +40,21 @@ function validPricePair(value: unknown): value is PendingPricePair {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const pair = value as Record<string, unknown>
   return ['grabCents', 'promaxxCents'].every(key => pair[key] === null || Number.isSafeInteger(pair[key]))
+    && (pair.formulaCents === undefined || pair.formulaCents === null || Number.isSafeInteger(pair.formulaCents))
 }
 
 export function pendingPricePair(check: PendingPriceCheck | undefined, branch: EngineBranch): PendingPricePair {
   return {
     grabCents: check?.prices[branch] === undefined ? null : Math.round(check.prices[branch]! * 100),
     promaxxCents: check?.promaxx === undefined ? null : Math.round(check.promaxx * 100),
+    formulaCents: check?.formula === undefined ? null : Math.round(check.formula * 100),
   }
+}
+
+// Holds follow GRAB against the R05.105 formula, so closures compare GRAB and the formula. PROMAXX is recorded for
+// reference only and never reopens a closure. A legacy pair without formulaCents predates the formula and matches on GRAB alone.
+export function pendingPairMatches(resolved: PendingPricePair, pair: PendingPricePair): boolean {
+  return resolved.grabCents === pair.grabCents && (!('formulaCents' in resolved) || resolved.formulaCents === pair.formulaCents)
 }
 
 export function normalizePendingEntries(value: unknown): PendingSkuEntry[] {
@@ -108,6 +119,7 @@ export function buildPendingPriceChecks(products: Record<string, unknown>[], par
     const sku = normalizeStockSku(product['รหัสสินค้า (SKU NUMBER)'])
     if (!sku) continue
     const promaxx = finitePrice(String(product.promaxx_price ?? ''), parse) ?? undefined
+    const formula = finitePrice(String(product.new_promaxx_price ?? ''), parse) ?? undefined
     const prices: PendingPriceCheck['prices'] = {}, states = {} as PendingPriceCheck['states']
     const branches = String(product.branch ?? '').split(',').map(branch => branch.trim().toLowerCase())
     for (const branch of ENGINE_BRANCHES) {
@@ -116,7 +128,7 @@ export function buildPendingPriceChecks(products: Record<string, unknown>[], par
       if (present && price !== null) prices[branch] = price
       states[branch] = comparePendingPrices(prices[branch], promaxx)
     }
-    checks.set(sku, { sku, name: String(product['*ชื่อสินค้า (NAME)'] ?? '').trim(), prices, promaxx, states })
+    checks.set(sku, { sku, name: String(product['*ชื่อสินค้า (NAME)'] ?? '').trim(), prices, promaxx, formula, states })
   }
   return checks
 }
@@ -175,11 +187,14 @@ export function mutatePendingEntries(entries: PendingSkuEntry[], mutation: Pendi
         const pair = pendingPricePair(check, branch)
         const resolved = entry?.resolvedPrices?.[branch]
         if (resolved) {
-          if (resolved.grabCents === pair.grabCents && resolved.promaxxCents === pair.promaxxCents) return false
+          if (pendingPairMatches(resolved, pair)) return false
           delete entry!.resolvedPrices![branch]
           changed = true
         }
-        return check.states[branch] === 'diff' || (check.states[branch] === 'na' && before.includes(branch.toUpperCase() as PendingBranch))
+        // Only GRAB against the R05.105 formula holds a branch. PROMAXX is a display reference and never holds or releases.
+        // A missing GRAB price keeps an existing hold. A SKU without a formula has nothing to compare, so it holds nothing.
+        const grab = check.prices[branch]
+        return comparePendingPrices(grab, check.formula) === 'diff' || (grab === undefined && before.includes(branch.toUpperCase() as PendingBranch))
       }).map(branch => branch.toUpperCase() as PendingBranch)
       if (entry?.resolvedPrices && !Object.keys(entry.resolvedPrices).length) delete entry.resolvedPrices
       if (automatic.length === before.length && automatic.every(branch => before.includes(branch))) continue
