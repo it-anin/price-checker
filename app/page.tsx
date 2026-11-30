@@ -33,8 +33,9 @@ type PriceState = 'mismatch' | 'matched' | 'unpriced' | 'absent'
 type EngineOutput = { name: string; content: string; branch: EngineBranch; total: number; updated: number; matched: number }
 type GrabFileInfo = { name: string; updated_at: string }
 type EngineEntryState = { id: number; status: 'idle' | 'loading' | 'error'; pending: boolean; prices: boolean; templates: boolean; error: string }
+type PendingViewFilter = 'all' | 'formula' | 'promaxx' | 'manual'
 type PendingPromaxxRow = { sku: string; product: Product | null; grab: number | null; newPrice: number | null; ready: boolean; reason: string }
-type PendingPromaxxReview = { branch: EngineBranch; rows: PendingPromaxxRow[]; loading: boolean; error: string }
+type PendingPromaxxReview = { branch: EngineBranch; filter: PendingViewFilter; rows: PendingPromaxxRow[]; loading: boolean; error: string }
 type WorkspaceTool = { name: string; detail: string; action: () => void; disabled?: boolean; busy?: boolean }
 
 function WorkspaceIcon({ name, className = '' }: { name: string; className?: string }) {
@@ -262,6 +263,7 @@ export default function Home() {
   const [pendingInput, setPendingInput] = useState('')
   const [pendingSelectedBranches, setPendingSelectedBranches] = useState<Record<EngineBranch, boolean>>({ src: true, sss: true, kkl: true })
   const [pendingTab, setPendingTab] = useState<EngineBranch>('src')
+  const [pendingViewFilter, setPendingViewFilter] = useState<PendingViewFilter>('all')
   const [pendingAuthOpen, setPendingAuthOpen] = useState(false)
   const [pendingDbPrices, setPendingDbPrices] = useState({ prices: new Map<string, number>(), loaded: false, loading: false, error: '' })
   const pendingDbRequest = useRef(0)
@@ -541,13 +543,41 @@ export default function Home() {
     setPendingExportNotice(null)
   }
 
-  async function loadPendingExportProducts(branch: EngineBranch) {
+  function selectPendingFilter(filter: PendingViewFilter) {
+    setPendingViewFilter(filter)
+    setPendingActionNotice('')
+    setPendingExportNotice(null)
+  }
+
+  function pendingFilterTarget(filter: PendingViewFilter): 'formula' | 'promaxx' {
+    return filter === 'promaxx' ? 'promaxx' : 'formula'
+  }
+
+  function pendingFilterLabel(filter: PendingViewFilter) {
+    return filter === 'formula' ? 'GRAB ≠ R05.105'
+      : filter === 'promaxx' ? 'GRAB ≠ PROMAXX'
+      : filter === 'manual' ? 'เพิ่มเอง'
+      : 'ทั้งหมด (PENDING)'
+  }
+
+  function matchesPendingPriceFilter(product: Product | undefined, branch: EngineBranch, filter: 'formula' | 'promaxx') {
+    if (!product || !hasProductBranch(product, branch)) return false
+    const grab = productPrice(product[`${branch}_price`])
+    const target = productPrice(filter === 'promaxx' ? product.promaxx_price : product.new_promaxx_price)
+    return grab !== null && target !== null && pricesDiffer(grab, target)
+  }
+
+  async function loadPendingExportProducts(branch: EngineBranch, filter: PendingViewFilter = 'all') {
     const branchName = branch.toUpperCase() as 'SRC' | 'SSS' | 'KKL'
     const snapshot = await loadPendingSnapshot()
-    const skus = snapshot.entries.filter(entry => entry.branches.includes(branchName)).map(entry => entry.sku)
+    const branchEntries = snapshot.entries.filter(entry => entry.branches.includes(branchName))
+    const scopedEntries = filter === 'manual'
+      ? branchEntries.filter(entry => pendingManualBranches(entry).includes(branchName))
+      : branchEntries
+    const candidateSkus = scopedEntries.map(entry => entry.sku)
     const productsBySku = new Map<string, Product>()
-    for (let offset = 0; offset < skus.length; offset += 1200) {
-      const chunks = Array.from({ length: Math.min(4, Math.ceil((skus.length - offset) / 300)) }, (_, index) => skus.slice(offset + index * 300, offset + (index + 1) * 300))
+    for (let offset = 0; offset < candidateSkus.length; offset += 1200) {
+      const chunks = Array.from({ length: Math.min(4, Math.ceil((candidateSkus.length - offset) / 300)) }, (_, index) => candidateSkus.slice(offset + index * 300, offset + (index + 1) * 300))
       const batches = await Promise.all(chunks.map(async chunk => {
         const response = await fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skus: chunk }) })
         if (!response.ok) throw new Error('โหลดข้อมูลสินค้าสำหรับ Export ไม่สำเร็จ กรุณาลองใหม่')
@@ -557,19 +587,25 @@ export default function Home() {
       }))
       for (const product of batches.flat()) productsBySku.set(normalizeStockSku(product['รหัสสินค้า (SKU NUMBER)']), product)
     }
+    const skus = filter === 'formula' || filter === 'promaxx'
+      ? candidateSkus.filter(sku => matchesPendingPriceFilter(productsBySku.get(sku), branch, filter))
+      : candidateSkus
     return { skus, productsBySku }
   }
 
-  // Export price = new_promaxx_price, the saved result of ceil(level0 × 0.95 × 1.20 × 1.07) from R05.105.
-  // It is not recalculated here and never falls back to the R05.103 promaxx_price.
-  function pendingPromaxxRows(branch: EngineBranch, skus: string[], productsBySku: Map<string, Product>): PendingPromaxxRow[] {
+  // Export price matches the active filter: PROMAXX uses promaxx_price (R05.103), while R05.105/all/manual
+  // use new_promaxx_price (ceil(level0 * 0.95 * 1.20 * 1.07)) without falling back to R05.103.
+  function pendingPromaxxRows(branch: EngineBranch, skus: string[], productsBySku: Map<string, Product>, filter: PendingViewFilter = 'all'): PendingPromaxxRow[] {
+    const targetSource = pendingFilterTarget(filter)
+    const targetField = targetSource === 'promaxx' ? 'promaxx_price' : 'new_promaxx_price'
+    const missingTargetReason = targetSource === 'promaxx' ? 'ยังไม่มีราคา PROMAXX ที่ใช้ได้' : 'ยังไม่มีราคาจาก R05.105 ที่ใช้ได้'
     return skus.map(sku => {
       const product = productsBySku.get(sku) ?? null
       const grab = product ? productPrice(product[`${branch}_price`]) : null
-      const newPrice = product ? productPrice(product.new_promaxx_price) : null
+      const newPrice = product ? productPrice(product[targetField]) : null
       const reason = !product ? 'ไม่พบข้อมูลสินค้า'
         : !hasProductBranch(product, branch) ? 'ไม่มีสินค้าในสาขานี้'
-        : newPrice === null || newPrice < 0 ? 'ยังไม่มีราคาจาก R05.105 ที่ใช้ได้'
+        : newPrice === null || newPrice < 0 ? missingTargetReason
         : grab === null || grab < 0 ? 'ไม่มีราคา GRAB ที่ใช้ได้'
         : !pricesDiffer(grab, newPrice) ? 'ราคาตรงแล้ว' : ''
       return { sku, product, grab, newPrice, ready: !reason, reason }
@@ -581,39 +617,42 @@ export default function Home() {
     setPendingPromaxxReview(null)
   }
 
-  async function reviewPendingPromaxxExport(branch: EngineBranch) {
+  async function reviewPendingPromaxxExport(branch: EngineBranch, filter: PendingViewFilter = 'all') {
     if (engineBusyRef.current) return
     const request = ++pendingPromaxxRequest.current
     void loadStats() // refresh the "R05.105 updated" time shown in the review
     engineBusyRef.current = true; setEngineBusy('pending-price-review'); setPendingExportNotice(null)
-    setPendingPromaxxReview({ branch, rows: [], loading: true, error: '' })
+    setPendingPromaxxReview({ branch, filter, rows: [], loading: true, error: '' })
     try {
-      const { skus, productsBySku } = await loadPendingExportProducts(branch)
+      const { skus, productsBySku } = await loadPendingExportProducts(branch, filter)
       if (request !== pendingPromaxxRequest.current) return
-      setPendingPromaxxReview({ branch, rows: pendingPromaxxRows(branch, skus, productsBySku), loading: false, error: '' })
+      setPendingPromaxxReview({ branch, filter, rows: pendingPromaxxRows(branch, skus, productsBySku, filter), loading: false, error: '' })
     } catch (error) {
-      if (request === pendingPromaxxRequest.current) setPendingPromaxxReview({ branch, rows: [], loading: false, error: engineMessage(error) })
+      if (request === pendingPromaxxRequest.current) setPendingPromaxxReview({ branch, filter, rows: [], loading: false, error: engineMessage(error) })
     } finally { engineBusyRef.current = false; setEngineBusy('') }
   }
 
-  async function exportPendingGmMmeXlsx(branch: EngineBranch, review?: PendingPromaxxReview) {
+  async function exportPendingGmMmeXlsx(branch: EngineBranch, review?: PendingPromaxxReview, filter: PendingViewFilter = review?.filter ?? 'all') {
     if (engineBusyRef.current) return
+    const activeFilter = review?.filter ?? filter
+    const targetSource = pendingFilterTarget(activeFilter)
+    const targetLabel = targetSource === 'promaxx' ? 'PROMAXX' : 'R05.105'
     const request = review ? pendingPromaxxRequest.current : null
     engineBusyRef.current = true; setEngineBusy('pending-export'); setPendingExportNotice(null)
     if (review) setPendingPromaxxReview({ ...review, loading: true, error: '' })
     const branchName = branch.toUpperCase() as 'SRC' | 'SSS' | 'KKL'
     try {
-      const { skus, productsBySku } = await loadPendingExportProducts(branch)
+      const { skus, productsBySku } = await loadPendingExportProducts(branch, activeFilter)
       if (review) {
         if (request !== pendingPromaxxRequest.current) return
-        const rows = pendingPromaxxRows(branch, skus, productsBySku)
+        const rows = pendingPromaxxRows(branch, skus, productsBySku, activeFilter)
         if (JSON.stringify(rows) !== JSON.stringify(review.rows)) {
-          setPendingPromaxxReview({ branch, rows, loading: false, error: 'ข้อมูล PENDING หรือราคาเปลี่ยนแล้ว กรุณาตรวจทานรายการล่าสุดก่อน Export อีกครั้ง' })
+          setPendingPromaxxReview({ branch, filter: activeFilter, rows, loading: false, error: 'ข้อมูล PENDING หรือราคาเปลี่ยนแล้ว กรุณาตรวจทานรายการล่าสุดก่อน Export อีกครั้ง' })
           return
         }
       }
       if (!skus.length) {
-        setPendingExportNotice({ error: false, message: `ไม่มี PENDING ที่บันทึกไว้สำหรับ ${branchName}` })
+        setPendingExportNotice({ error: false, message: activeFilter === 'all' ? `ไม่มี PENDING ที่บันทึกไว้สำหรับ ${branchName}` : `ไม่มีรายการ PENDING สำหรับ ${branchName} ในกลุ่ม ${pendingFilterLabel(activeFilter)}` })
         return
       }
       const missing = skus.filter(sku => !productsBySku.has(sku))
@@ -621,7 +660,7 @@ export default function Home() {
         const product = productsBySku.get(sku)
         return product ? [{ ...product, '*ราคาสินค้า': productPrice(product['*ราคาสินค้า']) ?? '' }] : []
       })
-      if (!selected.length) throw new Error(review ? 'ไม่มีรายการที่พร้อมปรับราคา GRAB ตาม PROMAXX' : `ไม่พบข้อมูลสินค้าใน Supabase สำหรับ PENDING ${branchName} (${skus.length} SKU)`)
+      if (!selected.length) throw new Error(review ? `ไม่มีรายการที่พร้อมปรับราคา GRAB ตาม ${targetLabel}` : `ไม่พบข้อมูลสินค้าใน Supabase สำหรับ PENDING ${branchName} (${skus.length} SKU)`)
 
       const XLSX = await import('xlsx')
       if (review && request !== pendingPromaxxRequest.current) return
@@ -636,9 +675,11 @@ export default function Home() {
       })
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'TEMPLATE')
-      const priceSource = review ? 'PROMAXX' : 'DB Cloud'
+      const filterSuffix = activeFilter === 'formula' ? 'R05.105' : activeFilter === 'promaxx' ? 'PROMAXX' : activeFilter === 'manual' ? 'MANUAL' : ''
+      const priceSource = review ? (activeFilter === 'all' ? 'PROMAXX' : activeFilter === 'manual' ? 'MANUAL R05.105' : targetLabel) : (filterSuffix ? `${filterSuffix} DB Cloud` : 'DB Cloud')
       XLSX.writeFile(wb, `GM MME PENDING ${branchName} ${priceSource} ${engineDate()}.xlsx`)
-      const message = `Export PENDING ${branchName} · ราคา ${priceSource} สำเร็จ ${selected.length.toLocaleString('th-TH')}/${skus.length.toLocaleString('th-TH')} รายการ${missing.length ? ` · ไม่พบข้อมูลสินค้า ${missing.length} SKU: ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? ' …' : ''}` : ''}${review ? ' · นำไฟล์ไปปรับราคาบน Grab แล้วนำเข้าราคา GRAB ล่าสุดเพื่อยืนยันผล' : ''}`
+      const scopeLabel = activeFilter === 'all' ? branchName : `${branchName} · ${pendingFilterLabel(activeFilter)}`
+      const message = `Export PENDING ${scopeLabel} · ราคา ${priceSource} สำเร็จ ${selected.length.toLocaleString('th-TH')}/${skus.length.toLocaleString('th-TH')} รายการ${missing.length ? ` · ไม่พบข้อมูลสินค้า ${missing.length} SKU: ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? ' …' : ''}` : ''}${review ? ' · นำไฟล์ไปปรับราคาบน Grab แล้วนำเข้าราคา GRAB ล่าสุดเพื่อยืนยันผล' : ''}`
       setPendingExportNotice({ error: missing.length > 0, message })
       setStatus(message)
       if (review) closePendingPromaxxReview()
@@ -2511,8 +2552,9 @@ async function confirmUpdatePrices() {
   const pendingProductCoverage = pendingProduct && productPendingSets ? pendingBranchCoverage(pendingProduct.sku, productPendingSets) : null
 
   const pendingCanEdit = Boolean(grabAdminUser && pendingReadyRef.current && !pendingLoading && !engineBusy)
+  const pendingActiveBranch = pendingTab.toUpperCase() as 'SRC' | 'SSS' | 'KKL'
   const pendingEntries = pendingSnapshot?.entries.filter(entry => entry.branches.length) ?? []
-  const pendingRows = pendingEntries.filter(entry => entry.branches.includes(pendingTab.toUpperCase() as 'SRC' | 'SSS' | 'KKL'))
+  const pendingRows = pendingEntries.filter(entry => entry.branches.includes(pendingActiveBranch))
   const pendingCounts = ENGINE_BRANCHES.map(branch => pendingEntries.filter(entry => entry.branches.includes(branch.toUpperCase() as 'SRC' | 'SSS' | 'KKL')).length)
   const pendingMismatchCount = pendingRows.filter(entry => {
     const check = pendingAutoPrices.get(entry.sku)
@@ -2523,6 +2565,31 @@ async function confirmUpdatePrices() {
     const check = pendingAutoPrices.get(entry.sku)
     return comparePendingPrices(check?.prices[pendingTab], check?.formula) === 'diff'
   }).length
+  const pendingManualCount = pendingRows.filter(entry => pendingManualBranches(entry).includes(pendingActiveBranch)).length
+  const filteredPendingRows = pendingRows.filter(entry => {
+    if (pendingViewFilter === 'all') return true
+    if (pendingViewFilter === 'manual') return pendingManualBranches(entry).includes(pendingActiveBranch)
+    const check = pendingAutoPrices.get(entry.sku)
+    return pendingViewFilter === 'promaxx'
+      ? comparePendingPrices(check?.prices[pendingTab], check?.promaxx) === 'diff'
+      : comparePendingPrices(check?.prices[pendingTab], check?.formula) === 'diff'
+  })
+  const pendingFilterButtons: Array<{ key: PendingViewFilter; label: string; count: number }> = [
+    { key: 'all', label: 'ทั้งหมด (PENDING)', count: pendingRows.length },
+    { key: 'formula', label: 'GRAB ≠ R05.105', count: pendingFormulaMismatchCount },
+    { key: 'promaxx', label: 'GRAB ≠ PROMAXX', count: pendingMismatchCount },
+    { key: 'manual', label: 'เพิ่มเอง', count: pendingManualCount },
+  ]
+  const pendingPriceExportLabel = pendingViewFilter === 'promaxx'
+    ? `Export ปรับราคา GRAB ตาม PROMAXX · ${pendingActiveBranch}`
+    : pendingViewFilter === 'formula'
+      ? `Export ปรับราคา GRAB ตาม R05.105 · ${pendingActiveBranch}`
+      : pendingViewFilter === 'manual'
+        ? `Export ปรับราคา GRAB (เพิ่มเอง · R05.105) · ${pendingActiveBranch}`
+        : `Export ปรับราคา GRAB (R05.105) · ${pendingActiveBranch}`
+  const pendingCloudExportLabel = pendingViewFilter === 'all'
+    ? `Export GM MME · DB / Cloud · ${pendingActiveBranch}`
+    : `Export GM MME · DB / Cloud · ${pendingActiveBranch} (${pendingFilterLabel(pendingViewFilter)})`
 
   return (
     <div className="pc-app">
@@ -2587,8 +2654,8 @@ async function confirmUpdatePrices() {
             <div className="pe-card-heading">
               <div><span className="pc-eyebrow">02 / PENDING APPROVAL</span><h2 id="pending-heading">PENDING SKU UPDATE <span className="pc-count">{pendingSnapshot ? pendingEntries.length : '—'} SKUs</span></h2><p>ระงับขายแยกสาขา ทั้งรายการราคาไม่ตรงที่เพิ่มอัตโนมัติ และรายการที่เพิ่มเองเพื่อรออนุมัติ</p><p>ไฟล์ R05.105 อัปเดตล่าสุด: {formatR05105Time(stats.newPromaxxUpdatedAt) ?? (stats.newPromaxxUpdatedAt === undefined ? '…' : 'ยังไม่มีข้อมูลเวลา')}</p></div>
               <div className="pn-heading-actions">
-                <button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-price-review'} onClick={() => void reviewPendingPromaxxExport(pendingTab)}><WorkspaceIcon name="download" />Export ปรับราคา GRAB ตาม PROMAXX · {pendingTab.toUpperCase()}</button>
-                <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-export'} onClick={() => void exportPendingGmMmeXlsx(pendingTab)}><WorkspaceIcon name="download" />{engineBusy === 'pending-export' ? 'กำลัง Export...' : `Export GM MME · DB / Cloud · ${pendingTab.toUpperCase()}`}</button>
+                <button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-price-review'} onClick={() => void reviewPendingPromaxxExport(pendingTab, pendingViewFilter)}><WorkspaceIcon name="download" />{pendingPriceExportLabel}</button>
+                <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-export'} onClick={() => void exportPendingGmMmeXlsx(pendingTab, undefined, pendingViewFilter)}><WorkspaceIcon name="download" />{engineBusy === 'pending-export' ? 'กำลัง Export...' : pendingCloudExportLabel}</button>
                 <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />โหลดรายการใหม่</button>{!grabAdminUser && <button className="pc-button" disabled={Boolean(engineBusy)} aria-expanded={pendingAuthOpen} aria-controls="pending-login" onClick={() => { setPendingAuthOpen(value => !value); setGrabAdminError('') }}>เข้าสู่ระบบเพื่อจัดการ PENDING</button>}
               </div>
             </div>
@@ -2600,7 +2667,7 @@ async function confirmUpdatePrices() {
             </form>}
             {pendingError && <p className="pe-error" role="alert">{pendingError} · ปิดการแก้ไขเพื่อป้องกันเขียนทับข้อมูลเดิม กรุณาโหลดรายการใหม่</p>}
             {pendingSaveError && <p className="pe-error" role="alert">{pendingSaveError}</p>}
-            <p className="pc-pending-note">Export เฉพาะสาขาที่เปิดอยู่ · เลือก PROMAXX เพื่อปรับราคาขาย GRAB หรือ DB / Cloud เพื่อส่งออกราคาบน Cloud</p>
+            <p className="pc-pending-note">Export เฉพาะสาขาและปุ่มที่เลือกอยู่ · ปุ่ม GRAB ≠ PROMAXX ใช้ราคา PROMAXX ส่วนปุ่มอื่นใช้ราคา R05.105 หรือเลือก DB / Cloud เพื่อส่งออกราคาบน Cloud</p>
             {pendingActionNotice && <p className="pc-pending-note" role="status">{pendingActionNotice}</p>}
             {pendingExportNotice && <p className={pendingExportNotice.error ? 'pe-error' : 'pc-pending-note'} role={pendingExportNotice.error ? 'alert' : 'status'}>{pendingExportNotice.message}</p>}
             <p className="pn-source-status">{engineBusy === 'pending-auto' ? 'กำลังตรวจราคา GRAB / Promaxx...' : pendingAutoStatus.loaded ? `ตรวจราคาล่าสุด ${pendingAutoStatus.checkedAt}` : 'ยังไม่ได้ตรวจราคา'}</p>
@@ -2615,13 +2682,26 @@ async function confirmUpdatePrices() {
             {pendingDbPrices.error && <p className="pe-error" role="alert">{pendingDbPrices.error}</p>}
             <div className="pn-tabs" role="tablist" aria-label="สาขาของ PENDING">{ENGINE_BRANCHES.map((branch, index) => <button key={branch} id={`pending-tab-${branch}`} role="tab" type="button" aria-selected={pendingTab === branch} aria-controls="pending-table-panel" tabIndex={pendingTab === branch ? 0 : -1} className={pendingTab === branch ? 'is-active' : ''} onClick={() => selectPendingBranch(branch)} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? ENGINE_BRANCHES[0] : event.key === 'End' ? ENGINE_BRANCHES[2] : ENGINE_BRANCHES[(index + (event.key === 'ArrowRight' ? 1 : 2)) % 3]; selectPendingBranch(next); document.getElementById(`pending-tab-${next}`)?.focus() } }}>{branch.toUpperCase()} <span>({pendingCounts[index]})</span></button>)}</div>
             <div id="pending-table-panel" role="tabpanel" aria-labelledby={`pending-tab-${pendingTab}`}>
-              <h3 className="pn-manual-heading">PENDING · {pendingTab.toUpperCase()} <span className="pc-count">{pendingRows.length} SKUs</span></h3>
+              <div className="pn-filter-group" role="group" aria-label={`แยกประเภท PENDING ${pendingActiveBranch}`}>
+                {pendingFilterButtons.map(item => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={pendingViewFilter === item.key}
+                    className={`pn-filter-btn${pendingViewFilter === item.key ? ' is-active' : ''}`}
+                    onClick={() => selectPendingFilter(item.key)}
+                  >
+                    {item.label} <span>({item.count})</span>
+                  </button>
+                ))}
+              </div>
+              <h3 className="pn-manual-heading">PENDING · {pendingActiveBranch} · {pendingFilterLabel(pendingViewFilter)} <span className="pc-count">{filteredPendingRows.length} SKUs</span></h3>
               <p className="pn-legend">สาเหตุแสดงที่มาของรายการ · SKU เดียวรวมเป็นหนึ่งแถวต่อสาขา · นำออกจาก PENDING เพื่อยกเลิกพักขายเฉพาะสาขานี้</p>
               {pendingMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับ PROMAXX {pendingMismatchCount} SKU (อ้างอิงเท่านั้น ไม่พักขาย)</p>}
               {pendingFormulaMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับสูตร R05.105 {pendingFormulaMismatchCount} SKU (พักขายตามเกณฑ์นี้)</p>}
-              <div className="pn-table-scroll"><table className="pn-table" aria-label={`รายการ PENDING ${pendingTab.toUpperCase()}`}><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingTab.toUpperCase()}</th><th>PROMAXX</th><th>สูตร R05.105</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>
-                {pendingRows.map(entry => {
-                  const branch = pendingTab.toUpperCase() as 'SRC' | 'SSS' | 'KKL'
+              <div className="pn-table-scroll"><table className="pn-table" aria-label={`รายการ PENDING ${pendingActiveBranch}`}><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingActiveBranch}</th><th>PROMAXX</th><th>สูตร R05.105</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>
+                {filteredPendingRows.map(entry => {
+                  const branch = pendingActiveBranch
                   const check = pendingAutoPrices.get(entry.sku)
                   const automatic = entry.autoPriceBranches?.includes(branch)
                   const manual = pendingManualBranches(entry).includes(branch)
@@ -2629,9 +2709,9 @@ async function confirmUpdatePrices() {
                   const promaxDiff = comparePendingPrices(grab, promax) === 'diff'
                   const formulaDiff = comparePendingPrices(grab, formula) === 'diff'
                   const reason = automatic ? `${formulaDiff ? 'ราคาไม่ตรงสูตร' : 'รอตรวจราคา'}${manual ? ' + เพิ่มเอง' : ''}` : 'เพิ่มเอง'
-                  return <tr key={entry.sku} data-pending-sku={entry.sku} className={formulaDiff ? 'pn-row-mismatch' : ''}><td><code>{entry.sku}</code></td><td>{entry.name || check?.name || <span className="pn-no-name">ยังไม่พบชื่อสินค้า</span>}</td><td>{pendingPriceText(pendingDbPrices.loaded, database)}</td><td>{pendingPriceText(pendingAutoStatus.loaded, grab)}{promaxDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับ PROMAXX">≠</span>}</td><td className={promaxDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, promax)}</td><td className={formulaDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, formula)}{formulaDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับสูตร R05.105">≠</span>}</td><td><span className={`pn-reason${automatic ? ' is-automatic' : ''}`}>{reason}</span></td><td><button className="pn-delete" disabled={!pendingCanEdit} aria-label={`นำ ${entry.sku} ออกจาก PENDING เฉพาะ ${pendingTab.toUpperCase()}`} onClick={() => void editPending({ kind: 'resolveBranch', sku: entry.sku, branch: pendingTab, prices: pendingPricePair(check, pendingTab) })}>นำออกจาก PENDING</button></td></tr>
+                  return <tr key={entry.sku} data-pending-sku={entry.sku} className={formulaDiff ? 'pn-row-mismatch' : ''}><td><code>{entry.sku}</code></td><td>{entry.name || check?.name || <span className="pn-no-name">ยังไม่พบชื่อสินค้า</span>}</td><td>{pendingPriceText(pendingDbPrices.loaded, database)}</td><td>{pendingPriceText(pendingAutoStatus.loaded, grab)}{promaxDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับ PROMAXX">≠</span>}</td><td className={promaxDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, promax)}</td><td className={formulaDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, formula)}{formulaDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับสูตร R05.105">≠</span>}</td><td><span className={`pn-reason${automatic ? ' is-automatic' : ''}`}>{reason}</span></td><td><button className="pn-delete" disabled={!pendingCanEdit} aria-label={`นำ ${entry.sku} ออกจาก PENDING เฉพาะ ${pendingActiveBranch}`} onClick={() => void editPending({ kind: 'resolveBranch', sku: entry.sku, branch: pendingTab, prices: pendingPricePair(check, pendingTab) })}>นำออกจาก PENDING</button></td></tr>
                 })}
-                {!pendingRows.length && <tr><td colSpan={8}>{pendingLoading ? 'กำลังโหลด PENDING...' : pendingError ? 'ยังอ่านรายการไม่ได้ กรุณาโหลดใหม่' : `ไม่มีรายการ PENDING สำหรับ ${pendingTab.toUpperCase()}`}</td></tr>}
+                {!filteredPendingRows.length && <tr><td colSpan={8}>{pendingLoading ? 'กำลังโหลด PENDING...' : pendingError ? 'ยังอ่านรายการไม่ได้ กรุณาโหลดใหม่' : pendingRows.length ? `ไม่มีรายการในกลุ่ม ${pendingFilterLabel(pendingViewFilter)} สำหรับ ${pendingActiveBranch}` : `ไม่มีรายการ PENDING สำหรับ ${pendingActiveBranch}`}</td></tr>}
               </tbody></table></div>
             </div>
             <p className="pn-footer-note">จำนวนรวมนับ SKU ที่ยังอยู่ใน PENDING ไม่ซ้ำทุกสาขา รวม WRD/ONN เดิม · รายการที่นำออกจะไม่กลับมาจากคู่ราคาเดิม แม้รีเฟรชหรือ RUN · หากคู่ราคาเปลี่ยนและยังไม่ตรงกัน ระบบจะเพิ่มกลับให้ตรวจใหม่</p>
@@ -2807,25 +2887,30 @@ async function confirmUpdatePrices() {
         <footer className="pc-statusbar"><span role="status" aria-live="polite"><i className={loadError || inspectorError ? 'has-error' : ''} />{status}</span><span>PRICE CHECKER <b>/</b> {engineOpen ? 'PROCESS ENGINE' : toolsOpen ? 'TOOLS' : catalogOpen ? 'IMAGE CATALOGUE' : 'SPLIT INSPECTOR'}</span></footer>
       </main>
 
-      {pendingPromaxxReview && <StudioModal label="ตรวจทานราคา GRAB ตาม PROMAXX" width={1000} onClose={closePendingPromaxxReview}>
+      {pendingPromaxxReview && (() => {
+        const reviewTarget = pendingFilterTarget(pendingPromaxxReview.filter)
+        const reviewTargetLabel = reviewTarget === 'promaxx' ? 'PROMAXX' : 'R05.105'
+        const reviewTitle = `ตรวจทานราคา GRAB ตาม ${reviewTargetLabel}`
+        return <StudioModal label={reviewTitle} width={1000} onClose={closePendingPromaxxReview}>
         <div className="pc-modal-panel" aria-busy={pendingPromaxxReview.loading}>
-          <header className="pc-modal-header"><div><h2><WorkspaceIcon name="tag" />ตรวจทานราคา GRAB ตาม PROMAXX</h2><span>GM MME · สาขา {pendingPromaxxReview.branch.toUpperCase()} · ราคาเดิม → ราคาใหม่จาก R05.105</span></div><button className="pc-modal-close" aria-label="ปิด" onClick={closePendingPromaxxReview}>×</button></header>
+          <header className="pc-modal-header"><div><h2><WorkspaceIcon name="tag" />{reviewTitle}</h2><span>GM MME · สาขา {pendingPromaxxReview.branch.toUpperCase()} · {pendingFilterLabel(pendingPromaxxReview.filter)} · ราคาเดิม → {reviewTarget === 'promaxx' ? 'ราคา PROMAXX' : 'ราคาใหม่จาก R05.105'}</span></div><button className="pc-modal-close" aria-label="ปิด" onClick={closePendingPromaxxReview}>×</button></header>
           <div className="pc-modal-body pn-export-body">
-            <p>ราคาใหม่คำนวณจากไฟล์ R05.105 ด้วยสูตร ceil(ราคาระดับ 0 × 0.95 × 1.20 × 1.07) ไฟล์นี้ใช้ราคาดังกล่าวเพื่อปรับราคาขายบน Grab หลังได้รับอนุมัติ ให้นำเข้าไฟล์ราคา GRAB ล่าสุดอีกครั้งเพื่อยืนยันผล</p>
-            <p>ไฟล์ R05.105 อัปเดตล่าสุด: {formatR05105Time(stats.newPromaxxUpdatedAt) ?? (stats.newPromaxxUpdatedAt === undefined ? '…' : 'ยังไม่มีข้อมูลเวลา')}</p>
+            <p>{reviewTarget === 'promaxx' ? 'ราคาใหม่ใช้ราคา PROMAXX (R05.103) สำหรับรายการที่อยู่ใน PENDING และราคา GRAB ไม่ตรงกับ PROMAXX หลังได้รับอนุมัติ ให้นำเข้าไฟล์ราคา GRAB ล่าสุดอีกครั้งเพื่อยืนยันผล' : 'ราคาใหม่คำนวณจากไฟล์ R05.105 ด้วยสูตร ceil(ราคาระดับ 0 × 0.95 × 1.20 × 1.07) ไฟล์นี้ใช้ราคาดังกล่าวเพื่อปรับราคาขายบน Grab หลังได้รับอนุมัติ ให้นำเข้าไฟล์ราคา GRAB ล่าสุดอีกครั้งเพื่อยืนยันผล'}</p>
+            {reviewTarget === 'formula' && <p>ไฟล์ R05.105 อัปเดตล่าสุด: {formatR05105Time(stats.newPromaxxUpdatedAt) ?? (stats.newPromaxxUpdatedAt === undefined ? '…' : 'ยังไม่มีข้อมูลเวลา')}</p>}
             {pendingPromaxxReview.error && <p className="pe-error" role="alert">{pendingPromaxxReview.error}</p>}
             {pendingPromaxxReview.loading ? <p className="pn-export-loading" role="status">กำลังตรวจ PENDING และราคาล่าสุด...</p> : <>
               <div className="pn-export-summary" role="status"><strong>พร้อมปรับราคา {pendingPromaxxReview.rows.filter(row => row.ready).length} รายการ</strong><span>ไม่ส่งออก {pendingPromaxxReview.rows.filter(row => !row.ready).length} รายการ · ดูเหตุผลในตาราง</span></div>
               <p className="pn-export-scroll-hint">เลื่อนตารางด้านข้างเพื่อดูราคาและผลตรวจสอบ</p>
-              <div className="pn-table-scroll"><table className="pn-table" aria-label="ตรวจทานราคาเดิมและราคาใหม่"><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>GRAB เดิม</th><th>ราคาใหม่ (R05.105)</th><th>ผลตรวจสอบ</th></tr></thead><tbody>
+              <div className="pn-table-scroll"><table className="pn-table" aria-label="ตรวจทานราคาเดิมและราคาใหม่"><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>GRAB เดิม</th><th>{reviewTarget === 'promaxx' ? 'ราคาใหม่ (PROMAXX)' : 'ราคาใหม่ (R05.105)'}</th><th>ผลตรวจสอบ</th></tr></thead><tbody>
                 {pendingPromaxxReview.rows.map(row => <tr key={row.sku} className={row.ready ? '' : 'pn-export-skipped'}><td><code>{row.sku}</code></td><td>{row.product?.['*ชื่อสินค้า (NAME)'] || '—'}</td><td>{formatMoney(row.grab)}</td><td>{formatMoney(row.newPrice)}</td><td>{row.ready ? 'พร้อมปรับราคา' : row.reason}</td></tr>)}
-                {!pendingPromaxxReview.rows.length && <tr><td colSpan={5}>{pendingPromaxxReview.error ? 'ตรวจสอบข้อความด้านบน แล้วกดโหลดข้อมูลใหม่' : 'ไม่มี PENDING ที่บันทึกไว้สำหรับสาขานี้'}</td></tr>}
+                {!pendingPromaxxReview.rows.length && <tr><td colSpan={5}>{pendingPromaxxReview.error ? 'ตรวจสอบข้อความด้านบน แล้วกดโหลดข้อมูลใหม่' : 'ไม่มีรายการ PENDING ในกลุ่มนี้สำหรับสาขานี้'}</td></tr>}
               </tbody></table></div>
             </>}
           </div>
-          <footer className="pc-modal-footer pn-export-footer"><button className="pc-button" onClick={closePendingPromaxxReview}>ยกเลิก</button><button className="pc-button" disabled={Boolean(engineBusy)} onClick={() => void reviewPendingPromaxxExport(pendingPromaxxReview.branch)}><WorkspaceIcon name="refresh" />โหลดข้อมูลใหม่</button><button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || pendingPromaxxReview.loading || !pendingPromaxxReview.rows.some(row => row.ready)} onClick={() => void exportPendingGmMmeXlsx(pendingPromaxxReview.branch, pendingPromaxxReview)}><WorkspaceIcon name="download" />{pendingPromaxxReview.loading ? 'กำลังตรวจข้อมูล...' : `Export PROMAXX (${pendingPromaxxReview.rows.filter(row => row.ready).length} รายการ)`}</button></footer>
+          <footer className="pc-modal-footer pn-export-footer"><button className="pc-button" onClick={closePendingPromaxxReview}>ยกเลิก</button><button className="pc-button" disabled={Boolean(engineBusy)} onClick={() => void reviewPendingPromaxxExport(pendingPromaxxReview.branch, pendingPromaxxReview.filter)}><WorkspaceIcon name="refresh" />โหลดข้อมูลใหม่</button><button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || pendingPromaxxReview.loading || !pendingPromaxxReview.rows.some(row => row.ready)} onClick={() => void exportPendingGmMmeXlsx(pendingPromaxxReview.branch, pendingPromaxxReview)}><WorkspaceIcon name="download" />{pendingPromaxxReview.loading ? 'กำลังตรวจข้อมูล...' : `Export ${reviewTargetLabel} (${pendingPromaxxReview.rows.filter(row => row.ready).length} รายการ)`}</button></footer>
         </div>
-      </StudioModal>}
+      </StudioModal>
+      })()}
 
       {pendingProduct && <StudioModal label="สถานะ Pending แยกสาขา" width={440} onClose={() => setPendingProduct(null)}>
         <div className="pc-modal-panel">

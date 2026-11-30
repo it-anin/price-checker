@@ -9,11 +9,11 @@ const headers = ['*ประเภทสินค้า', '*ชื่อสิ�
 const source = ts.createSourceFile('page.tsx', fs.readFileSync(new URL('../app/page.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const functions = []
 function visit(node) {
-  if (ts.isFunctionDeclaration(node) && ['exportPendingGmMmeXlsx', 'loadPendingExportProducts', 'pendingPromaxxRows', 'reviewPendingPromaxxExport', 'closePendingPromaxxReview', 'hasProductBranch', 'pricesDiffer', 'priceState', 'toExportRows', 'productPrice', 'parsePriceRobust', 'engineMessage'].includes(node.name?.text)) functions.push(node.getText(source))
+  if (ts.isFunctionDeclaration(node) && ['exportPendingGmMmeXlsx', 'loadPendingExportProducts', 'pendingPromaxxRows', 'reviewPendingPromaxxExport', 'closePendingPromaxxReview', 'pendingFilterTarget', 'pendingFilterLabel', 'matchesPendingPriceFilter', 'hasProductBranch', 'pricesDiffer', 'priceState', 'toExportRows', 'productPrice', 'parsePriceRobust', 'engineMessage'].includes(node.name?.text)) functions.push(node.getText(source))
   ts.forEachChild(node, visit)
 }
 visit(source)
-assert.equal(functions.length, 12)
+assert.equal(functions.length, 15)
 const code = ts.transpileModule(functions.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText
 const product = (sku, price = 10) => ({ [skuKey]: sku, '*ชื่อสินค้า (NAME)': `ชื่อสินค้า ${sku}`, 'ประเภทสินค้า': 'อัปเดตรายการสินค้า', '*เลขที่ใบอนุญาตโฆษณา': '000123', '*ราคาสินค้า': price, '*รูปภาพสินค้า': `https://drive.google.com/file/d/${sku}/view?usp=sharing`, 'หมวดหมู่สินค้า (CATEGORIES)': 'ยา', promaxx_price: 999, new_promaxx_price: 888, src_price: 777 })
 const entry = (sku, branches = ['SRC']) => ({ sku, name: 'ชื่อเก่าใน PENDING', branches })
@@ -31,6 +31,7 @@ function harness(entries, products, options = {}) {
     engineDate: () => '03-11-2026',
     loadStats: async () => {},
     normalizeStockSku: value => String(value ?? '').trim(),
+    pendingManualBranches: row => row.manualBranches ?? row.branches,
     loadPendingSnapshot: async () => {
       state.snapshots++
       if (options.waitForSnapshot) await options.waitForSnapshot()
@@ -309,4 +310,57 @@ test('an all-matched or empty branch produces no price-adjustment file', async (
     assert.equal(h.state.review.rows.filter(row => row.ready).length, 0)
     assert.equal(h.state.files.length, 0)
   }
+})
+
+test('filter-scoped exports separate PROMAXX, R05.105 and manual views and use the selected filter target price', async () => {
+  const entries = [
+    { ...entry('PMX', ['SRC']), manualBranches: [], autoPriceBranches: ['SRC'] },
+    { ...entry('FRM', ['SRC']), manualBranches: [], autoPriceBranches: ['SRC'] },
+    { ...entry('MAN', ['SRC']), manualBranches: ['SRC'], autoPriceBranches: [] },
+  ]
+  const products = [
+    { ...product('PMX', 50), branch: 'src', src_price: 100, promaxx_price: 115, new_promaxx_price: 100 },
+    { ...product('FRM', 60), branch: 'src', src_price: 200, promaxx_price: 200, new_promaxx_price: 220 },
+    { ...product('MAN', 70), branch: 'src', src_price: 300, promaxx_price: 300, new_promaxx_price: 330 },
+  ]
+  const h = harness(entries, products)
+
+  // PROMAXX filter: only PMX has GRAB != promaxx_price, and review/export uses promaxx_price (115).
+  await h.preview('src', 'promaxx')
+  assert.equal(h.state.review.filter, 'promaxx')
+  assert.deepEqual(h.state.review.rows.map(row => row.sku), ['PMX'])
+  assert.equal(h.state.review.rows[0].newPrice, 115)
+  await h.run('src', h.state.review)
+  assert.match(h.state.files[0].filename, /SRC PROMAXX/)
+  assert.deepEqual(XLSX.utils.sheet_to_json(h.state.files[0].wb.Sheets.TEMPLATE).map(row => [row['รหัสสินค้า'], row['*ราคาสินค้า']]), [['PMX', 115]])
+
+  // PROMAXX filter DB / Cloud export: exports only PMX with its DB / Cloud price (50).
+  await h.run('src', undefined, 'promaxx')
+  assert.match(h.state.files[1].filename, /SRC PROMAXX DB Cloud/)
+  assert.deepEqual(XLSX.utils.sheet_to_json(h.state.files[1].wb.Sheets.TEMPLATE).map(row => [row['รหัสสินค้า'], row['*ราคาสินค้า']]), [['PMX', 50]])
+
+  // Formula (R05.105) filter: includes FRM and MAN (both GRAB != new_promaxx_price), excludes PMX, and writes new_promaxx_price.
+  await h.preview('src', 'formula')
+  assert.equal(h.state.review.filter, 'formula')
+  assert.deepEqual(h.state.review.rows.map(row => row.sku), ['FRM', 'MAN'])
+  await h.run('src', h.state.review)
+  assert.match(h.state.files[2].filename, /SRC R05\.105/)
+  assert.deepEqual(XLSX.utils.sheet_to_json(h.state.files[2].wb.Sheets.TEMPLATE).map(row => [row['รหัสสินค้า'], row['*ราคาสินค้า']]), [['FRM', 220], ['MAN', 330]])
+
+  // Manual filter: exports only MAN.
+  await h.run('src', undefined, 'manual')
+  assert.match(h.state.files[3].filename, /SRC MANUAL DB Cloud/)
+  assert.deepEqual(XLSX.utils.sheet_to_json(h.state.files[3].wb.Sheets.TEMPLATE).map(row => [row['รหัสสินค้า'], row['*ราคาสินค้า']]), [['MAN', 70]])
+})
+
+test('empty filtered group produces no file and reports the filter notice', async () => {
+  const entries = [{ ...entry('FRM', ['SRC']), manualBranches: [], autoPriceBranches: ['SRC'] }]
+  const products = [{ ...product('FRM', 60), branch: 'src', src_price: 200, promaxx_price: 200, new_promaxx_price: 220 }]
+  const h = harness(entries, products)
+  await h.run('src', undefined, 'promaxx')
+  assert.equal(h.state.files.length, 0)
+  assert.match(h.state.notice.message, /GRAB ≠ PROMAXX/)
+  await h.preview('src', 'manual')
+  assert.equal(h.state.review.rows.length, 0)
+  assert.equal(h.state.files.length, 0)
 })
