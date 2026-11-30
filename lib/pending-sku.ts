@@ -2,7 +2,8 @@ import { ENGINE_BRANCHES, ENGINE_STORES, normalizeStockSku, parseEngineCsv, vali
 
 export const PENDING_BRANCHES = ['SRC', 'SSS', 'KKL', 'WRD', 'ONN'] as const
 export type PendingBranch = typeof PENDING_BRANCHES[number]
-export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null }
+// formulaCents is absent in pairs closed before the R05.105 formula was compared. Those stay closed on GRAB/PROMAXX alone.
+export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null; formulaCents?: number | null }
 export interface PendingSkuEntry {
   [key: string]: unknown
   sku: string
@@ -39,13 +40,21 @@ function validPricePair(value: unknown): value is PendingPricePair {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const pair = value as Record<string, unknown>
   return ['grabCents', 'promaxxCents'].every(key => pair[key] === null || Number.isSafeInteger(pair[key]))
+    && (pair.formulaCents === undefined || pair.formulaCents === null || Number.isSafeInteger(pair.formulaCents))
 }
 
 export function pendingPricePair(check: PendingPriceCheck | undefined, branch: EngineBranch): PendingPricePair {
   return {
     grabCents: check?.prices[branch] === undefined ? null : Math.round(check.prices[branch]! * 100),
     promaxxCents: check?.promaxx === undefined ? null : Math.round(check.promaxx * 100),
+    formulaCents: check?.formula === undefined ? null : Math.round(check.formula * 100),
   }
+}
+
+// A legacy pair without formulaCents matches on GRAB and PROMAXX alone.
+export function pendingPairMatches(resolved: PendingPricePair, pair: PendingPricePair): boolean {
+  return resolved.grabCents === pair.grabCents && resolved.promaxxCents === pair.promaxxCents
+    && (!('formulaCents' in resolved) || resolved.formulaCents === pair.formulaCents)
 }
 
 export function normalizePendingEntries(value: unknown): PendingSkuEntry[] {
@@ -178,11 +187,14 @@ export function mutatePendingEntries(entries: PendingSkuEntry[], mutation: Pendi
         const pair = pendingPricePair(check, branch)
         const resolved = entry?.resolvedPrices?.[branch]
         if (resolved) {
-          if (resolved.grabCents === pair.grabCents && resolved.promaxxCents === pair.promaxxCents) return false
+          if (pendingPairMatches(resolved, pair)) return false
           delete entry!.resolvedPrices![branch]
           changed = true
         }
-        return check.states[branch] === 'diff' || (check.states[branch] === 'na' && before.includes(branch.toUpperCase() as PendingBranch))
+        // PROMAXX and the R05.105 formula each hold a branch when they differ. A missing PROMAXX comparison keeps an
+        // existing hold, as before. A missing formula neither holds nor blocks a release.
+        const formula = comparePendingPrices(check.prices[branch], check.formula)
+        return check.states[branch] === 'diff' || formula === 'diff' || (check.states[branch] === 'na' && before.includes(branch.toUpperCase() as PendingBranch))
       }).map(branch => branch.toUpperCase() as PendingBranch)
       if (entry?.resolvedPrices && !Object.keys(entry.resolvedPrices).length) delete entry.resolvedPrices
       if (automatic.length === before.length && automatic.every(branch => before.includes(branch))) continue
