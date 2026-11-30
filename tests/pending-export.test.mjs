@@ -29,6 +29,7 @@ function harness(entries, products, options = {}) {
     setPendingExportNotice: value => { state.notice = value },
     setStatus: value => { state.status = value },
     engineDate: () => '03-11-2026',
+    loadStats: async () => {},
     normalizeStockSku: value => String(value ?? '').trim(),
     loadPendingSnapshot: async () => {
       state.snapshots++
@@ -191,13 +192,14 @@ test('price checking follows actual Promaxx even when the Cloud price agrees wit
   assert.equal(h.priceState({ ...product('001'), branch: 'sss' }), 'absent')
 })
 
-test('Promaxx export requires review, writes the selling price to column D, preserves links/SKUs and leaves Cloud exports independent', async () => {
-  const original = { ...product('00001', 100), branch: 'src', src_price: 100, promaxx_price: 120 }
+test('Promaxx export requires review, writes the R05.105 formula price to column D, preserves links/SKUs and leaves Cloud exports independent', async () => {
+  // promaxx_price (R05.103) deliberately differs: the export must ignore it.
+  const original = { ...product('00001', 100), branch: 'src', src_price: 100, promaxx_price: 999, new_promaxx_price: 120 }
   const h = harness([entry('00001')], [original])
   await h.preview('src')
   assert.equal(h.state.files.length, 0)
   assert.equal(h.state.review.rows[0].grab, 100)
-  assert.equal(h.state.review.rows[0].promaxx, 120)
+  assert.equal(h.state.review.rows[0].newPrice, 120)
   assert.equal(h.state.review.rows[0].ready, true)
   await h.run('src', h.state.review)
   assert.equal(h.state.snapshots, 2)
@@ -219,7 +221,7 @@ test('Promaxx export requires review, writes the selling price to column D, pres
 test('each active branch uses its own Grab price and never includes another branch pending SKU', async () => {
   for (const branch of ['src', 'sss', 'kkl']) {
     const rows = [entry('00001', [branch.toUpperCase()]), entry('OTHER', ['WRD'])]
-    const h = harness(rows, [{ ...product('00001'), branch, src_price: 10, sss_price: 20, kkl_price: 30, promaxx_price: 40 }, product('OTHER')])
+    const h = harness(rows, [{ ...product('00001'), branch, src_price: 10, sss_price: 20, kkl_price: 30, new_promaxx_price: 40 }, product('OTHER')])
     await h.preview(branch)
     assert.deepEqual(h.state.review.rows.map(row => row.sku), ['00001'])
     assert.equal(h.state.review.rows[0].grab, { src: 10, sss: 20, kkl: 30 }[branch])
@@ -231,20 +233,21 @@ test('each active branch uses its own Grab price and never includes another bran
 
 test('missing/invalid targets, missing Grab prices, absent branches and matched rows are explained and skipped; zero is exportable', async () => {
   const variants = [
-    ['ZERO', { promaxx_price: 0, src_price: 5 }],
-    ['NO_TARGET', { promaxx_price: null }],
-    ['BAD_TARGET', { promaxx_price: 'invalid' }],
-    ['NEGATIVE', { promaxx_price: -1 }],
+    ['ZERO', { new_promaxx_price: 0, src_price: 5 }],
+    // No R05.105 calculation saved: must not fall back to the R05.103 promaxx_price (5).
+    ['NO_TARGET', { new_promaxx_price: null, promaxx_price: 5 }],
+    ['BAD_TARGET', { new_promaxx_price: 'invalid' }],
+    ['NEGATIVE', { new_promaxx_price: -1 }],
     ['NO_GRAB', { src_price: null }],
     ['ABSENT', { branch: 'sss' }],
-    ['SAME', { promaxx_price: 10, src_price: 10.004 }],
+    ['SAME', { new_promaxx_price: 10, src_price: 10.004 }],
   ]
   const products = variants.map(([sku, fields]) => ({ ...product(sku), branch: 'src', ...fields }))
   const h = harness([...variants.map(([sku]) => entry(sku)), entry('MISSING')], products)
   await h.preview('src')
   assert.deepEqual(h.state.review.rows.filter(row => row.ready).map(row => row.sku), ['ZERO'])
   assert.ok(h.state.review.rows.filter(row => !row.ready).every(row => row.reason))
-  assert.match(h.state.review.rows.find(row => row.sku === 'NO_TARGET').reason, /PROMAXX/)
+  assert.match(h.state.review.rows.find(row => row.sku === 'NO_TARGET').reason, /R05\.105/)
   assert.match(h.state.review.rows.find(row => row.sku === 'NO_GRAB').reason, /GRAB/)
   await h.run('src', h.state.review)
   const ws = h.state.files[0].wb.Sheets.TEMPLATE
@@ -253,14 +256,14 @@ test('missing/invalid targets, missing Grab prices, absent branches and matched 
 })
 
 test('changed targets, branch prices or pending membership require another review before downloading', async () => {
-  for (const change of ['promaxx', 'grab', 'membership']) {
+  for (const change of ['formula', 'grab', 'membership']) {
     let entries = [entry('001')]
-    let products = [{ ...product('001'), branch: 'src', src_price: 10, promaxx_price: 20 }]
+    let products = [{ ...product('001'), branch: 'src', src_price: 10, new_promaxx_price: 20 }]
     const h = harness([], [], { currentEntries: () => entries, currentProducts: () => products })
     await h.preview('src')
     const reviewed = h.state.review
     if (change === 'membership') entries = []
-    else products = [{ ...products[0], [change === 'promaxx' ? 'promaxx_price' : 'src_price']: 30 }]
+    else products = [{ ...products[0], [change === 'formula' ? 'new_promaxx_price' : 'src_price']: 30 }]
     await h.run('src', reviewed)
     assert.equal(h.state.files.length, 0)
     assert.match(h.state.review.error, /เปลี่ยนแล้ว/)
@@ -268,7 +271,7 @@ test('changed targets, branch prices or pending membership require another revie
     if (change !== 'membership') {
       await h.run('src', h.state.review)
       assert.equal(h.state.files.length, 1)
-      assert.equal(h.state.files[0].wb.Sheets.TEMPLATE.D2.v, change === 'promaxx' ? 30 : 20)
+      assert.equal(h.state.files[0].wb.Sheets.TEMPLATE.D2.v, change === 'formula' ? 30 : 20)
     }
   }
 })
@@ -301,7 +304,7 @@ test('failed preview/confirmation and cancellation cannot download a partial or 
 
 test('an all-matched or empty branch produces no price-adjustment file', async () => {
   for (const entries of [[], [entry('001')]]) {
-    const h = harness(entries, [{ ...product('001'), branch: 'src', src_price: 10, promaxx_price: 10 }])
+    const h = harness(entries, [{ ...product('001'), branch: 'src', src_price: 10, new_promaxx_price: 10 }])
     await h.preview('src')
     assert.equal(h.state.review.rows.filter(row => row.ready).length, 0)
     assert.equal(h.state.files.length, 0)

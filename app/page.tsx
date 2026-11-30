@@ -24,6 +24,7 @@ interface SheetStat {
 interface Stats {
   totalProducts: number
   sheets: SheetStat[]
+  newPromaxxUpdatedAt?: string | null
 }
 
 type BranchKey = 'src' | 'kkl' | 'sss'
@@ -32,7 +33,7 @@ type PriceState = 'mismatch' | 'matched' | 'unpriced' | 'absent'
 type EngineOutput = { name: string; content: string; branch: EngineBranch; total: number; updated: number; matched: number }
 type GrabFileInfo = { name: string; updated_at: string }
 type EngineEntryState = { id: number; status: 'idle' | 'loading' | 'error'; pending: boolean; prices: boolean; templates: boolean; error: string }
-type PendingPromaxxRow = { sku: string; product: Product | null; grab: number | null; promaxx: number | null; ready: boolean; reason: string }
+type PendingPromaxxRow = { sku: string; product: Product | null; grab: number | null; newPrice: number | null; ready: boolean; reason: string }
 type PendingPromaxxReview = { branch: EngineBranch; rows: PendingPromaxxRow[]; loading: boolean; error: string }
 type WorkspaceTool = { name: string; detail: string; action: () => void; disabled?: boolean; busy?: boolean }
 
@@ -93,6 +94,12 @@ function StudioModal({ label, width = 900, onClose, children }: { label: string;
 }
 
 type PopupNotice = { message: string; confirm: boolean; resolve: (answer: boolean) => void }
+
+// Bangkok time, Thai month names (same format as the Grab review card). Null when no valid time exists.
+function formatR05105Time(value: string | null | undefined) {
+  if (!value || !Number.isFinite(Date.parse(value))) return null
+  return new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+}
 
 export default function Home() {
   const [popupNotice, setPopupNotice] = useState<PopupNotice | null>(null)
@@ -553,17 +560,19 @@ export default function Home() {
     return { skus, productsBySku }
   }
 
+  // Export price = new_promaxx_price, the saved result of ceil(level0 × 0.95 × 1.20 × 1.07) from R05.105.
+  // It is not recalculated here and never falls back to the R05.103 promaxx_price.
   function pendingPromaxxRows(branch: EngineBranch, skus: string[], productsBySku: Map<string, Product>): PendingPromaxxRow[] {
     return skus.map(sku => {
       const product = productsBySku.get(sku) ?? null
       const grab = product ? productPrice(product[`${branch}_price`]) : null
-      const promaxx = product ? productPrice(product.promaxx_price) : null
+      const newPrice = product ? productPrice(product.new_promaxx_price) : null
       const reason = !product ? 'ไม่พบข้อมูลสินค้า'
         : !hasProductBranch(product, branch) ? 'ไม่มีสินค้าในสาขานี้'
-        : promaxx === null || promaxx < 0 ? 'ไม่มีราคา PROMAXX ที่ใช้ได้'
+        : newPrice === null || newPrice < 0 ? 'ยังไม่มีราคาจาก R05.105 ที่ใช้ได้'
         : grab === null || grab < 0 ? 'ไม่มีราคา GRAB ที่ใช้ได้'
-        : !pricesDiffer(grab, promaxx) ? 'ราคาตรงแล้ว' : ''
-      return { sku, product, grab, promaxx, ready: !reason, reason }
+        : !pricesDiffer(grab, newPrice) ? 'ราคาตรงแล้ว' : ''
+      return { sku, product, grab, newPrice, ready: !reason, reason }
     })
   }
 
@@ -575,6 +584,7 @@ export default function Home() {
   async function reviewPendingPromaxxExport(branch: EngineBranch) {
     if (engineBusyRef.current) return
     const request = ++pendingPromaxxRequest.current
+    void loadStats() // refresh the "R05.105 updated" time shown in the review
     engineBusyRef.current = true; setEngineBusy('pending-price-review'); setPendingExportNotice(null)
     setPendingPromaxxReview({ branch, rows: [], loading: true, error: '' })
     try {
@@ -607,7 +617,7 @@ export default function Home() {
         return
       }
       const missing = skus.filter(sku => !productsBySku.has(sku))
-      const selected = review ? review.rows.filter(row => row.ready && row.product).map(row => ({ ...row.product!, '*ราคาสินค้า': row.promaxx! })) : skus.flatMap(sku => {
+      const selected = review ? review.rows.filter(row => row.ready && row.product).map(row => ({ ...row.product!, '*ราคาสินค้า': row.newPrice! })) : skus.flatMap(sku => {
         const product = productsBySku.get(sku)
         return product ? [{ ...product, '*ราคาสินค้า': productPrice(product['*ราคาสินค้า']) ?? '' }] : []
       })
@@ -2267,6 +2277,7 @@ async function handleGrabCheck(file: File, branch: 'src' | 'kkl' | 'sss') {
           return price === undefined ? product : { ...product, new_promaxx_price: price }
         }))
       }
+      void loadStats() // show the new "R05.105 updated" time
       setStatus(`คำนวณและบันทึก New Promaxx แล้ว ${results.length} รายการ`)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'คำนวณหรือบันทึก New Promaxx ไม่สำเร็จ'
@@ -2569,7 +2580,7 @@ async function confirmUpdatePrices() {
 
           <section className="pe-card pn-card" aria-labelledby="pending-heading" aria-busy={pendingLoading || engineBusy === 'pending' || engineBusy === 'pending-auto' || engineBusy === 'pending-export'}>
             <div className="pe-card-heading">
-              <div><span className="pc-eyebrow">02 / PENDING APPROVAL</span><h2 id="pending-heading">PENDING SKU UPDATE <span className="pc-count">{pendingSnapshot ? pendingEntries.length : '—'} SKUs</span></h2><p>ระงับขายแยกสาขา ทั้งรายการราคาไม่ตรงที่เพิ่มอัตโนมัติ และรายการที่เพิ่มเองเพื่อรออนุมัติ</p></div>
+              <div><span className="pc-eyebrow">02 / PENDING APPROVAL</span><h2 id="pending-heading">PENDING SKU UPDATE <span className="pc-count">{pendingSnapshot ? pendingEntries.length : '—'} SKUs</span></h2><p>ระงับขายแยกสาขา ทั้งรายการราคาไม่ตรงที่เพิ่มอัตโนมัติ และรายการที่เพิ่มเองเพื่อรออนุมัติ</p><p>ไฟล์ R05.105 อัปเดตล่าสุด: {formatR05105Time(stats.newPromaxxUpdatedAt) ?? (stats.newPromaxxUpdatedAt === undefined ? '…' : 'ยังไม่มีข้อมูลเวลา')}</p></div>
               <div className="pn-heading-actions">
                 <button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-price-review'} onClick={() => void reviewPendingPromaxxExport(pendingTab)}><WorkspaceIcon name="download" />Export ปรับราคา GRAB ตาม PROMAXX · {pendingTab.toUpperCase()}</button>
                 <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-export'} onClick={() => void exportPendingGmMmeXlsx(pendingTab)}><WorkspaceIcon name="download" />{engineBusy === 'pending-export' ? 'กำลัง Export...' : `Export GM MME · DB / Cloud · ${pendingTab.toUpperCase()}`}</button>
@@ -2791,15 +2802,16 @@ async function confirmUpdatePrices() {
 
       {pendingPromaxxReview && <StudioModal label="ตรวจทานราคา GRAB ตาม PROMAXX" width={1000} onClose={closePendingPromaxxReview}>
         <div className="pc-modal-panel" aria-busy={pendingPromaxxReview.loading}>
-          <header className="pc-modal-header"><div><h2><WorkspaceIcon name="tag" />ตรวจทานราคา GRAB ตาม PROMAXX</h2><span>GM MME · สาขา {pendingPromaxxReview.branch.toUpperCase()} · ราคาเดิม → ราคา PROMAXX</span></div><button className="pc-modal-close" aria-label="ปิด" onClick={closePendingPromaxxReview}>×</button></header>
+          <header className="pc-modal-header"><div><h2><WorkspaceIcon name="tag" />ตรวจทานราคา GRAB ตาม PROMAXX</h2><span>GM MME · สาขา {pendingPromaxxReview.branch.toUpperCase()} · ราคาเดิม → ราคาใหม่จาก R05.105</span></div><button className="pc-modal-close" aria-label="ปิด" onClick={closePendingPromaxxReview}>×</button></header>
           <div className="pc-modal-body pn-export-body">
-            <p>ไฟล์นี้ใช้ราคา PROMAXX เพื่อปรับราคาขายบน Grab หลังได้รับอนุมัติ ให้นำเข้าไฟล์ราคา GRAB ล่าสุดอีกครั้งเพื่อยืนยันผล</p>
+            <p>ราคาใหม่คำนวณจากไฟล์ R05.105 ด้วยสูตร ceil(ราคาระดับ 0 × 0.95 × 1.20 × 1.07) ไฟล์นี้ใช้ราคาดังกล่าวเพื่อปรับราคาขายบน Grab หลังได้รับอนุมัติ ให้นำเข้าไฟล์ราคา GRAB ล่าสุดอีกครั้งเพื่อยืนยันผล</p>
+            <p>ไฟล์ R05.105 อัปเดตล่าสุด: {formatR05105Time(stats.newPromaxxUpdatedAt) ?? (stats.newPromaxxUpdatedAt === undefined ? '…' : 'ยังไม่มีข้อมูลเวลา')}</p>
             {pendingPromaxxReview.error && <p className="pe-error" role="alert">{pendingPromaxxReview.error}</p>}
             {pendingPromaxxReview.loading ? <p className="pn-export-loading" role="status">กำลังตรวจ PENDING และราคาล่าสุด...</p> : <>
               <div className="pn-export-summary" role="status"><strong>พร้อมปรับราคา {pendingPromaxxReview.rows.filter(row => row.ready).length} รายการ</strong><span>ไม่ส่งออก {pendingPromaxxReview.rows.filter(row => !row.ready).length} รายการ · ดูเหตุผลในตาราง</span></div>
               <p className="pn-export-scroll-hint">เลื่อนตารางด้านข้างเพื่อดูราคาและผลตรวจสอบ</p>
-              <div className="pn-table-scroll"><table className="pn-table" aria-label="ตรวจทานราคาเดิมและราคาใหม่"><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>GRAB เดิม</th><th>PROMAXX ใหม่</th><th>ผลตรวจสอบ</th></tr></thead><tbody>
-                {pendingPromaxxReview.rows.map(row => <tr key={row.sku} className={row.ready ? '' : 'pn-export-skipped'}><td><code>{row.sku}</code></td><td>{row.product?.['*ชื่อสินค้า (NAME)'] || '—'}</td><td>{formatMoney(row.grab)}</td><td>{formatMoney(row.promaxx)}</td><td>{row.ready ? 'พร้อมปรับราคา' : row.reason}</td></tr>)}
+              <div className="pn-table-scroll"><table className="pn-table" aria-label="ตรวจทานราคาเดิมและราคาใหม่"><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>GRAB เดิม</th><th>ราคาใหม่ (R05.105)</th><th>ผลตรวจสอบ</th></tr></thead><tbody>
+                {pendingPromaxxReview.rows.map(row => <tr key={row.sku} className={row.ready ? '' : 'pn-export-skipped'}><td><code>{row.sku}</code></td><td>{row.product?.['*ชื่อสินค้า (NAME)'] || '—'}</td><td>{formatMoney(row.grab)}</td><td>{formatMoney(row.newPrice)}</td><td>{row.ready ? 'พร้อมปรับราคา' : row.reason}</td></tr>)}
                 {!pendingPromaxxReview.rows.length && <tr><td colSpan={5}>{pendingPromaxxReview.error ? 'ตรวจสอบข้อความด้านบน แล้วกดโหลดข้อมูลใหม่' : 'ไม่มี PENDING ที่บันทึกไว้สำหรับสาขานี้'}</td></tr>}
               </tbody></table></div>
             </>}
