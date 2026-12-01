@@ -10,7 +10,7 @@ import { loadAgentLastSeen, loadMssqlStock, requestLiveStock, waitForStockReques
 import { agentOnline, requestStatusText } from '../lib/stock-live'
 import { saveGrabTemplate } from '../lib/grab-template-source'
 import { GRAB_CHANGE_LABELS, grabChangesCsv, grabCsvWithBom, type SavedGrabReview } from '../lib/grab-template-review'
-import { buildPendingPriceChecks, comparePendingPrices, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot } from '../lib/pending-sku'
+import { buildPendingPriceChecks, comparePendingPrices, filterPendingBranchEntries, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, selectPendingRunSkuSets, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot, type PendingViewFilter } from '../lib/pending-sku'
 
 interface Product {
   [key: string]: any
@@ -33,7 +33,6 @@ type PriceState = 'mismatch' | 'matched' | 'unpriced' | 'absent'
 type EngineOutput = { name: string; content: string; branch: EngineBranch; total: number; updated: number; matched: number }
 type GrabFileInfo = { name: string; updated_at: string }
 type EngineEntryState = { id: number; status: 'idle' | 'loading' | 'error'; pending: boolean; prices: boolean; templates: boolean; error: string }
-type PendingViewFilter = 'all' | 'formula' | 'promaxx' | 'manual'
 type PendingPromaxxRow = { sku: string; product: Product | null; grab: number | null; newPrice: number | null; ready: boolean; reason: string }
 type PendingPromaxxReview = { branch: EngineBranch; filter: PendingViewFilter; rows: PendingPromaxxRow[]; loading: boolean; error: string }
 type WorkspaceTool = { name: string; detail: string; action: () => void; disabled?: boolean; busy?: boolean }
@@ -263,7 +262,14 @@ export default function Home() {
   const [pendingInput, setPendingInput] = useState('')
   const [pendingSelectedBranches, setPendingSelectedBranches] = useState<Record<EngineBranch, boolean>>({ src: true, sss: true, kkl: true })
   const [pendingTab, setPendingTab] = useState<EngineBranch>('src')
-  const [pendingViewFilter, setPendingViewFilter] = useState<PendingViewFilter>('all')
+  const [pendingBranchFilters, setPendingBranchFilters] = useState<Record<EngineBranch, PendingViewFilter>>({ src: 'all', sss: 'all', kkl: 'all' })
+  const [pendingRunExcluded, setPendingRunExcluded] = useState<Record<EngineBranch, string[]>>({ src: [], sss: [], kkl: [] })
+  const pendingViewFilter = pendingBranchFilters[pendingTab]
+  const pendingRunExcludedSets: Record<EngineBranch, Set<string>> = {
+    src: new Set(pendingRunExcluded.src),
+    sss: new Set(pendingRunExcluded.sss),
+    kkl: new Set(pendingRunExcluded.kkl),
+  }
   const [pendingAuthOpen, setPendingAuthOpen] = useState(false)
   const [pendingDbPrices, setPendingDbPrices] = useState({ prices: new Map<string, number>(), loaded: false, loading: false, error: '' })
   const pendingDbRequest = useRef(0)
@@ -376,6 +382,18 @@ export default function Home() {
     setPendingError('')
     const sets = pendingSkuSets(snapshot.entries)
     setEnginePendingCounts({ src: sets.src.size, sss: sets.sss.size, kkl: sets.kkl.size })
+    setPendingRunExcluded(previous => {
+      let changed = false
+      const next = { ...previous }
+      for (const branch of ENGINE_BRANCHES) {
+        const filtered = previous[branch].filter(sku => sets[branch].has(sku))
+        if (filtered.length !== previous[branch].length) {
+          next[branch] = filtered
+          changed = true
+        }
+      }
+      return changed ? next : previous
+    })
   }
 
   function beginEngineEntry() {
@@ -405,7 +423,7 @@ export default function Home() {
     pendingReadyRef.current = false
     setPendingLoading(true); setPendingError(''); setPendingSaveError(''); setPendingActionNotice('')
     try {
-      const snapshot = await resolvePendingPrices()
+      const { snapshot } = await resolvePendingPrices()
       if (request !== pendingLoadRequest.current) return false
       onPrepared?.()
       return await refreshPendingDatabase(snapshot.entries)
@@ -439,7 +457,7 @@ export default function Home() {
     setPendingAutoPrices(checks)
     setPendingAutoStatus({ loaded: true, saved: Boolean(session.data.session) || !preview.changed, checkedAt: new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' }).format(new Date()), error: '' })
     if (preview.changed) logEngine(`PENDING AUTO · GRAB ≠ สูตร R05.105 ·${session.data.session ? 'บันทึกแล้ว' : 'ใช้ผลตรวจในหน่วยความจำจนกว่าจะเข้าสู่ระบบ'}`)
-    return snapshot
+    return { snapshot, checks }
   }
 
   async function refreshPendingDatabase(entries = pendingSnapshotRef.current?.entries ?? []) {
@@ -514,7 +532,22 @@ export default function Home() {
       acceptPendingSnapshot(snapshot); saved = true
       logEngine(`PENDING SAVED · ${mutation.kind} · ${snapshot.entries.filter(entry => entry.branches.length).length} SKUs ที่ยังรออนุมัติ`)
       if (mutation.kind === 'resolveBranch') setPendingActionNotice(`นำ ${mutation.sku} ออกจาก PENDING เฉพาะ ${mutation.branch.toUpperCase()} แล้ว · จะเพิ่มกลับเมื่อคู่ราคาเปลี่ยนและยังไม่ตรงกัน`)
-      if (mutation.kind === 'add') setPendingInput('')
+      if (mutation.kind === 'add') {
+        const addedSet = new Set(mutation.skus.map(normalizeStockSku).filter(Boolean))
+        setPendingRunExcluded(previous => {
+          let changed = false
+          const next = { ...previous }
+          for (const branch of mutation.branches) {
+            const filtered = previous[branch].filter(sku => !addedSet.has(sku))
+            if (filtered.length !== previous[branch].length) {
+              next[branch] = filtered
+              changed = true
+            }
+          }
+          return changed ? next : previous
+        })
+        setPendingInput('')
+      }
       if (mutation.kind !== 'enrichNames') void refreshPendingDatabase(snapshot.entries)
       if (mutation.kind === 'add') {
         const wanted = new Set(mutation.skus)
@@ -544,9 +577,47 @@ export default function Home() {
   }
 
   function selectPendingFilter(filter: PendingViewFilter) {
-    setPendingViewFilter(filter)
+    if (pendingBranchFilters[pendingTab] === filter) return
+    setPendingBranchFilters(previous => ({ ...previous, [pendingTab]: filter }))
+    invalidateEngineResults()
     setPendingActionNotice('')
     setPendingExportNotice(null)
+  }
+
+  function togglePendingRunSku(branch: EngineBranch, sku: string, checked: boolean) {
+    const key = normalizeStockSku(sku)
+    if (!key) return
+    setPendingRunExcluded(previous => {
+      const current = previous[branch]
+      const has = current.includes(key)
+      if (checked && !has) return previous
+      if (!checked && has) return previous
+      const nextBranch = checked ? current.filter(item => item !== key) : [...current, key]
+      return { ...previous, [branch]: nextBranch }
+    })
+    invalidateEngineResults()
+  }
+
+  function setPendingRunVisibleSelection(branch: EngineBranch, skus: string[], checked: boolean) {
+    const targets = new Set(skus.map(normalizeStockSku).filter(Boolean))
+    if (!targets.size) return
+    setPendingRunExcluded(previous => {
+      const current = previous[branch]
+      const nextSet = new Set(current)
+      for (const sku of targets) {
+        if (checked) nextSet.delete(sku)
+        else nextSet.add(sku)
+      }
+      if (nextSet.size === current.length && current.every(sku => nextSet.has(sku))) return previous
+      return { ...previous, [branch]: [...nextSet] }
+    })
+    invalidateEngineResults()
+  }
+
+  function resetPendingRunSelection() {
+    setPendingBranchFilters({ src: 'all', sss: 'all', kkl: 'all' })
+    setPendingRunExcluded({ src: [], sss: [], kkl: [] })
+    invalidateEngineResults()
   }
 
   function pendingFilterTarget(filter: PendingViewFilter): 'formula' | 'promaxx' {
@@ -814,10 +885,12 @@ export default function Home() {
     const nameSuggestions = new Map<string, string>()
     let skipped = 0, updated = 0
     try {
-      const snapshot = await resolvePendingPrices()
+      const { snapshot, checks } = await resolvePendingPrices()
       void refreshPendingDatabase(snapshot.entries)
-      const pending = pendingSkuSets(snapshot.entries)
-      logEngine(`PENDING LOADED · ${ENGINE_BRANCHES.map(branch => `${branch.toUpperCase()}=${pending[branch].size}`).join(' / ')}`)
+      const allPending = pendingSkuSets(snapshot.entries)
+      const pending = selectPendingRunSkuSets(snapshot.entries, checks, pendingBranchFilters, pendingRunExcludedSets)
+      setEnginePendingCounts({ src: pending.src.size, sss: pending.sss.size, kkl: pending.kkl.size })
+      logEngine(`PENDING LOADED · ${ENGINE_BRANCHES.map(branch => `${branch.toUpperCase()}=${pending[branch].size}/${allPending[branch].size} (${pendingFilterLabel(pendingBranchFilters[branch])})`).join(' / ')}`)
       const date = engineDate()
       for (let index = 0; index < branches.length; index++) {
         const branch = branches[index], name = templateName(branch), report = engineReports[branch]!
@@ -833,7 +906,7 @@ export default function Home() {
             const templateNames = readTemplateNames(name, data.content)
             for (const entry of snapshot.entries) {
               const productName = templateNames.get(entry.sku)
-              if (!entry.name.trim() && pending[branch].has(entry.sku) && productName && !nameSuggestions.has(entry.sku)) nameSuggestions.set(entry.sku, productName)
+              if (!entry.name.trim() && allPending[branch].has(entry.sku) && productName && !nameSuggestions.has(entry.sku)) nameSuggestions.set(entry.sku, productName)
             }
           }
           const outputName = name.replace(/\.CSV$/, `_${date}.csv`)
@@ -2547,6 +2620,7 @@ async function confirmUpdatePrices() {
   const matchingToolCount = filteredToolGroups.reduce((total, group) => total + group.items.length, 0) + (showGrabManager ? 1 : 0)
 
   const productPendingSets = pendingSnapshot ? pendingSkuSets(pendingSnapshot.entries) : null
+  const pendingRunPreviewSets = pendingSnapshot ? selectPendingRunSkuSets(pendingSnapshot.entries, pendingAutoPrices, pendingBranchFilters, pendingRunExcludedSets) : null
   const productPendingError = pendingError || pendingSaveError
   const productPendingReady = Boolean(productPendingSets && !pendingLoading && !productPendingError)
   const pendingProductCoverage = pendingProduct && productPendingSets ? pendingBranchCoverage(pendingProduct.sku, productPendingSets) : null
@@ -2566,14 +2640,16 @@ async function confirmUpdatePrices() {
     return comparePendingPrices(check?.prices[pendingTab], check?.formula) === 'diff'
   }).length
   const pendingManualCount = pendingRows.filter(entry => pendingManualBranches(entry).includes(pendingActiveBranch)).length
-  const filteredPendingRows = pendingRows.filter(entry => {
-    if (pendingViewFilter === 'all') return true
-    if (pendingViewFilter === 'manual') return pendingManualBranches(entry).includes(pendingActiveBranch)
-    const check = pendingAutoPrices.get(entry.sku)
-    return pendingViewFilter === 'promaxx'
-      ? comparePendingPrices(check?.prices[pendingTab], check?.promaxx) === 'diff'
-      : comparePendingPrices(check?.prices[pendingTab], check?.formula) === 'diff'
-  })
+  const filteredPendingRows = filterPendingBranchEntries(pendingEntries, pendingTab, pendingViewFilter, pendingAutoPrices)
+  const visiblePendingSkus = filteredPendingRows.map(entry => entry.sku)
+  const selectedVisiblePendingCount = filteredPendingRows.filter(entry => !pendingRunExcludedSets[pendingTab].has(entry.sku)).length
+  const allVisiblePendingSelected = filteredPendingRows.length > 0 && selectedVisiblePendingCount === filteredPendingRows.length
+  const someVisiblePendingSelected = selectedVisiblePendingCount > 0 && selectedVisiblePendingCount < filteredPendingRows.length
+  const hasCustomPendingRunSelection = Boolean(
+    pendingRunPreviewSets &&
+    productPendingSets &&
+    ENGINE_BRANCHES.some(branch => pendingBranchFilters[branch] !== 'all' || pendingRunPreviewSets[branch].size !== productPendingSets[branch].size)
+  )
   const pendingFilterButtons: Array<{ key: PendingViewFilter; label: string; count: number }> = [
     { key: 'all', label: 'ทั้งหมด (PENDING)', count: pendingRows.length },
     { key: 'formula', label: 'GRAB ≠ R05.105', count: pendingFormulaMismatchCount },
@@ -2680,13 +2756,19 @@ async function confirmUpdatePrices() {
             </div>
             <p className="pn-price-note">ราคา GRAB ใช้ข้อมูลที่นำเข้าจากแต่ละสาขา · PROMAXX เป็นราคาขายอ้างอิงที่แสดงอย่างเดียว · DB / Cloud เป็นราคาสำหรับตรวจสอบบน Cloud · สูตร R05.105 เป็นเกณฑ์พักขาย: GRAB ที่ไม่ตรงกับสูตรจะเข้า PENDING และพักขายสาขานั้น</p>
             {pendingDbPrices.error && <p className="pe-error" role="alert">{pendingDbPrices.error}</p>}
-            <div className="pn-tabs" role="tablist" aria-label="สาขาของ PENDING">{ENGINE_BRANCHES.map((branch, index) => <button key={branch} id={`pending-tab-${branch}`} role="tab" type="button" aria-selected={pendingTab === branch} aria-controls="pending-table-panel" tabIndex={pendingTab === branch ? 0 : -1} className={pendingTab === branch ? 'is-active' : ''} onClick={() => selectPendingBranch(branch)} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? ENGINE_BRANCHES[0] : event.key === 'End' ? ENGINE_BRANCHES[2] : ENGINE_BRANCHES[(index + (event.key === 'ArrowRight' ? 1 : 2)) % 3]; selectPendingBranch(next); document.getElementById(`pending-tab-${next}`)?.focus() } }}>{branch.toUpperCase()} <span>({pendingCounts[index]})</span></button>)}</div>
+            <div className="pn-tabs" role="tablist" aria-label="สาขาของ PENDING">{ENGINE_BRANCHES.map((branch, index) => {
+              const totalCount = pendingCounts[index]
+              const runCount = pendingRunPreviewSets?.[branch].size ?? totalCount
+              const customRunCount = Boolean(pendingRunPreviewSets && productPendingSets && (pendingBranchFilters[branch] !== 'all' || runCount !== productPendingSets[branch].size))
+              return <button key={branch} id={`pending-tab-${branch}`} role="tab" type="button" aria-selected={pendingTab === branch} aria-controls="pending-table-panel" tabIndex={pendingTab === branch ? 0 : -1} className={pendingTab === branch ? 'is-active' : ''} onClick={() => selectPendingBranch(branch)} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? ENGINE_BRANCHES[0] : event.key === 'End' ? ENGINE_BRANCHES[2] : ENGINE_BRANCHES[(index + (event.key === 'ArrowRight' ? 1 : 2)) % 3]; selectPendingBranch(next); document.getElementById(`pending-tab-${next}`)?.focus() } }}>{branch.toUpperCase()} <span>({totalCount})</span>{customRunCount && <em className="pn-tab-run-badge">RUN {runCount}</em>}</button>
+            })}</div>
             <div id="pending-table-panel" role="tabpanel" aria-labelledby={`pending-tab-${pendingTab}`}>
               <div className="pn-filter-group" role="group" aria-label={`แยกประเภท PENDING ${pendingActiveBranch}`}>
                 {pendingFilterButtons.map(item => (
                   <button
                     key={item.key}
                     type="button"
+                    disabled={Boolean(engineBusy)}
                     aria-pressed={pendingViewFilter === item.key}
                     className={`pn-filter-btn${pendingViewFilter === item.key ? ' is-active' : ''}`}
                     onClick={() => selectPendingFilter(item.key)}
@@ -2696,10 +2778,17 @@ async function confirmUpdatePrices() {
                 ))}
               </div>
               <h3 className="pn-manual-heading">PENDING · {pendingActiveBranch} · {pendingFilterLabel(pendingViewFilter)} <span className="pc-count">{filteredPendingRows.length} SKUs</span></h3>
-              <p className="pn-legend">สาเหตุแสดงที่มาของรายการ · SKU เดียวรวมเป็นหนึ่งแถวต่อสาขา · นำออกจาก PENDING เพื่อยกเลิกพักขายเฉพาะสาขานี้</p>
+              <p className="pn-legend">ปุ่มกลุ่มและช่องติ๊กด้านซ้ายใช้เลือกรายการที่จะระงับขายเมื่อกด RUN (จำแยกแต่ละสาขา) · Export ใช้ตามปุ่มกลุ่มที่เลือก · กดนำออกจาก PENDING เพื่อปิดรายการถาวร</p>
               {pendingMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับ PROMAXX {pendingMismatchCount} SKU (อ้างอิงเท่านั้น ไม่พักขาย)</p>}
               {pendingFormulaMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับสูตร R05.105 {pendingFormulaMismatchCount} SKU (พักขายตามเกณฑ์นี้)</p>}
-              <div className="pn-table-scroll"><table className="pn-table" aria-label={`รายการ PENDING ${pendingActiveBranch}`}><thead><tr><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingActiveBranch}</th><th>PROMAXX</th><th>สูตร R05.105</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>
+              <div className="pn-run-selection">
+                <span>เลือกสำหรับ RUN ({pendingActiveBranch}): <strong>{selectedVisiblePendingCount} / {filteredPendingRows.length} SKU</strong>{pendingViewFilter !== 'all' && ` (จาก PENDING ทั้งหมด ${pendingRows.length} SKU)`}</span>
+                <div className="pn-run-selection-actions">
+                  <button type="button" className="pc-text-button" disabled={Boolean(engineBusy) || pendingLoading || !filteredPendingRows.length || allVisiblePendingSelected} onClick={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, true)}>เลือกทั้งหมดในตาราง</button>
+                  <button type="button" className="pc-text-button" disabled={Boolean(engineBusy) || pendingLoading || !selectedVisiblePendingCount} onClick={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, false)}>ยกเลิกทั้งหมดในตาราง</button>
+                </div>
+              </div>
+              <div className="pn-table-scroll"><table className="pn-table pn-table-selectable" aria-label={`รายการ PENDING ${pendingActiveBranch}`}><thead><tr><th className="pn-col-check"><input type="checkbox" ref={el => { if (el) el.indeterminate = someVisiblePendingSelected }} checked={allVisiblePendingSelected} disabled={Boolean(engineBusy) || pendingLoading || !filteredPendingRows.length} aria-label={`เลือกทั้งหมดในตาราง ${pendingActiveBranch} สำหรับ RUN`} onChange={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, !allVisiblePendingSelected)} /></th><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingActiveBranch}</th><th>PROMAXX</th><th>สูตร R05.105</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>
                 {filteredPendingRows.map(entry => {
                   const branch = pendingActiveBranch
                   const check = pendingAutoPrices.get(entry.sku)
@@ -2709,9 +2798,11 @@ async function confirmUpdatePrices() {
                   const promaxDiff = comparePendingPrices(grab, promax) === 'diff'
                   const formulaDiff = comparePendingPrices(grab, formula) === 'diff'
                   const reason = automatic ? `${formulaDiff ? 'ราคาไม่ตรงสูตร' : 'รอตรวจราคา'}${manual ? ' + เพิ่มเอง' : ''}` : 'เพิ่มเอง'
-                  return <tr key={entry.sku} data-pending-sku={entry.sku} className={formulaDiff ? 'pn-row-mismatch' : ''}><td><code>{entry.sku}</code></td><td>{entry.name || check?.name || <span className="pn-no-name">ยังไม่พบชื่อสินค้า</span>}</td><td>{pendingPriceText(pendingDbPrices.loaded, database)}</td><td>{pendingPriceText(pendingAutoStatus.loaded, grab)}{promaxDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับ PROMAXX">≠</span>}</td><td className={promaxDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, promax)}</td><td className={formulaDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, formula)}{formulaDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับสูตร R05.105">≠</span>}</td><td><span className={`pn-reason${automatic ? ' is-automatic' : ''}`}>{reason}</span></td><td><button className="pn-delete" disabled={!pendingCanEdit} aria-label={`นำ ${entry.sku} ออกจาก PENDING เฉพาะ ${pendingActiveBranch}`} onClick={() => void editPending({ kind: 'resolveBranch', sku: entry.sku, branch: pendingTab, prices: pendingPricePair(check, pendingTab) })}>นำออกจาก PENDING</button></td></tr>
+                  const selectedForRun = !pendingRunExcludedSets[pendingTab].has(entry.sku)
+                  const rowClass = [formulaDiff ? 'pn-row-mismatch' : '', !selectedForRun ? 'pn-row-unselected' : ''].filter(Boolean).join(' ')
+                  return <tr key={entry.sku} data-pending-sku={entry.sku} className={rowClass}><td className="pn-col-check"><input type="checkbox" checked={selectedForRun} disabled={Boolean(engineBusy) || pendingLoading} aria-label={`เลือก ${entry.sku} ระงับขายตอน RUN สาขา ${pendingActiveBranch}`} onChange={event => togglePendingRunSku(pendingTab, entry.sku, event.target.checked)} /></td><td><code>{entry.sku}</code></td><td>{entry.name || check?.name || <span className="pn-no-name">ยังไม่พบชื่อสินค้า</span>}</td><td>{pendingPriceText(pendingDbPrices.loaded, database)}</td><td>{pendingPriceText(pendingAutoStatus.loaded, grab)}{promaxDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับ PROMAXX">≠</span>}</td><td className={promaxDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, promax)}</td><td className={formulaDiff ? 'pn-price-diff' : ''}>{pendingPriceText(pendingAutoStatus.loaded, formula)}{formulaDiff && <span className="pn-difference" aria-label="ราคา GRAB ไม่ตรงกับสูตร R05.105">≠</span>}</td><td><span className={`pn-reason${automatic ? ' is-automatic' : ''}`}>{reason}</span></td><td><button className="pn-delete" disabled={!pendingCanEdit} aria-label={`นำ ${entry.sku} ออกจาก PENDING เฉพาะ ${pendingActiveBranch}`} onClick={() => void editPending({ kind: 'resolveBranch', sku: entry.sku, branch: pendingTab, prices: pendingPricePair(check, pendingTab) })}>นำออกจาก PENDING</button></td></tr>
                 })}
-                {!filteredPendingRows.length && <tr><td colSpan={8}>{pendingLoading ? 'กำลังโหลด PENDING...' : pendingError ? 'ยังอ่านรายการไม่ได้ กรุณาโหลดใหม่' : pendingRows.length ? `ไม่มีรายการในกลุ่ม ${pendingFilterLabel(pendingViewFilter)} สำหรับ ${pendingActiveBranch}` : `ไม่มีรายการ PENDING สำหรับ ${pendingActiveBranch}`}</td></tr>}
+                {!filteredPendingRows.length && <tr><td colSpan={9}>{pendingLoading ? 'กำลังโหลด PENDING...' : pendingError ? 'ยังอ่านรายการไม่ได้ กรุณาโหลดใหม่' : pendingRows.length ? `ไม่มีรายการในกลุ่ม ${pendingFilterLabel(pendingViewFilter)} สำหรับ ${pendingActiveBranch}` : `ไม่มีรายการ PENDING สำหรับ ${pendingActiveBranch}`}</td></tr>}
               </tbody></table></div>
             </div>
             <p className="pn-footer-note">จำนวนรวมนับ SKU ที่ยังอยู่ใน PENDING ไม่ซ้ำทุกสาขา รวม WRD/ONN เดิม · รายการที่นำออกจะไม่กลับมาจากคู่ราคาเดิม แม้รีเฟรชหรือ RUN · หากคู่ราคาเปลี่ยนและยังไม่ตรงกัน ระบบจะเพิ่มกลับให้ตรวจใหม่</p>
@@ -2722,7 +2813,39 @@ async function confirmUpdatePrices() {
             {grabFilesError && <div className="pe-error" role="alert">{grabFilesError}<p>ตรวจตาราง grab_files และสิทธิ์อ่านใน Supabase แล้วกด CHECK อีกครั้ง</p></div>}
             {engineChecks && <div className="pe-pairs" role="status">{ENGINE_BRANCHES.filter(branch => engineReports[branch]).map(branch => <div key={branch} className={engineChecks[branch] ? 'pe-pair-ready' : 'pe-pair-missing'}><span>{engineChecks[branch] ? '✔ ถูกต้อง' : '✕ ไม่พบ'}</span><code>{engineReports[branch]!.name} → {templateName(branch)}</code></div>)}<strong>พร้อม {Object.values(engineChecks).filter(Boolean).length} คู่จากทั้งหมด {Object.keys(engineChecks).length} คู่</strong></div>}
             <fieldset className="pe-subtract" disabled={Boolean(engineBusy)}><legend>SUBTRACT PER BRANCH</legend><p>จำนวนที่กันไว้ขายหน้าร้าน หักออกจากสต็อกของแต่ละ SKU ก่อนส่งไป Grab</p><div>{ENGINE_BRANCHES.map(branch => <label key={branch} htmlFor={`subtract-${branch}`}>{branch.toUpperCase()}<input id={`subtract-${branch}`} type="number" min="0" step="any" inputMode="decimal" value={engineSubtract[branch]} onChange={event => { setEngineSubtract(previous => ({ ...previous, [branch]: event.target.value })); invalidateEngineResults() }} /></label>)}</div></fieldset>
-            <div className="pe-pending"><strong>PENDING</strong><span>{enginePendingCounts ? ENGINE_BRANCHES.map(branch => `${branch.toUpperCase()} ${enginePendingCounts[branch]}`).join(' · ') : 'อ่านรายการล่าสุดจาก Supabase ทุกครั้งที่ RUN'}</span><p>รายการที่อยู่ใน PENDING ของสาขานั้นจะถูกระงับขาย หากอ่านรายการไม่ได้ ระบบจะหยุด RUN</p></div>
+            <div className="pe-pending">
+              <div className="pe-pending-head">
+                <strong>PENDING สำหรับ RUN</strong>
+                <span>{pendingSnapshot && enginePendingCounts && productPendingSets && pendingRunPreviewSets ? 'คลิกสาขาเพื่อปรับตัวกรองหรือติ๊กเลือกสินค้าในตาราง 02 / PENDING' : 'อ่านรายการล่าสุดจาก Supabase ทุกครั้งที่ RUN'}</span>
+                {hasCustomPendingRunSelection && <button type="button" className="pc-text-button" disabled={Boolean(engineBusy)} onClick={resetPendingRunSelection}>รีเซ็ตเป็นทั้งหมด</button>}
+              </div>
+              {pendingSnapshot && enginePendingCounts && productPendingSets && pendingRunPreviewSets && (
+                <div className="pe-pending-branches">
+                  {ENGINE_BRANCHES.map(branch => {
+                    const total = productPendingSets[branch].size
+                    const selected = pendingRunPreviewSets[branch].size
+                    const filter = pendingBranchFilters[branch]
+                    const isCustom = filter !== 'all' || selected !== total
+                    return (
+                      <button
+                        key={branch}
+                        type="button"
+                        className={`pe-pending-branch${isCustom ? ' is-custom' : ''}${pendingTab === branch ? ' is-viewing' : ''}`}
+                        onClick={() => {
+                          selectPendingBranch(branch)
+                          document.getElementById(`pending-tab-${branch}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                        }}
+                      >
+                        <strong>{branch.toUpperCase()}</strong>
+                        <span>{pendingFilterLabel(filter)}</span>
+                        <em>ระงับ {selected.toLocaleString('th-TH')} / {total.toLocaleString('th-TH')} SKU</em>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+              <p>ระบบจะระงับขายเฉพาะรายการที่เลือกอยู่ในตารางของแต่ละสาขาตอนกด RUN (รายการที่ไม่เลือกจะเติมสต็อกตามปกติ) หากอ่าน PENDING ไม่ได้ ระบบจะหยุด RUN</p>
+            </div>
             <div className="pe-actions"><button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || !Object.keys(engineReports).length} onClick={() => void runProcessEngine()}>{engineBusy === 'run' ? 'กำลังประมวลผล...' : '▶▶ RUN'}</button>{engineOutputs.length > 0 && !engineBusy && <button className="pc-button pe-download" onClick={downloadEngineOutputs}><WorkspaceIcon name="download" />DOWNLOAD ALL ({engineOutputs.length})</button>}<span>{engineOutputs.length ? 'ไฟล์ CSV ทั้งหมดจะรวมใน ZIP เดียว' : 'DOWNLOAD ALL จะปรากฏเมื่อประมวลผลสำเร็จอย่างน้อย 1 สาขา'}</span></div>
             {engineSummary && <div className="pe-summary" role="status"><div><span>PROCESSED</span><strong>{engineSummary.processed}</strong><small>สาขาสำเร็จ</small></div><div><span>UPDATED</span><strong>{engineSummary.updated.toLocaleString('th-TH')}</strong><small>แถวที่เปลี่ยนค่า</small></div><div><span>SKIPPED</span><strong>{engineSummary.skipped}</strong><small>สาขาที่ข้าม</small></div></div>}
             {engineWarnings.length > 0 && <div className="pe-error" role="alert"><strong>กรุณาตรวจ SYSTEM LOG ก่อนดาวน์โหลด</strong>{engineWarnings.map((warning, index) => <p key={index}>{warning}</p>)}</div>}

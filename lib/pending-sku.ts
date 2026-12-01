@@ -1,7 +1,8 @@
-import { ENGINE_BRANCHES, ENGINE_STORES, normalizeStockSku, parseEngineCsv, validateGrabTemplate, type EngineBranch } from './process-engine'
+import { ENGINE_BRANCHES, ENGINE_STORES, normalizeStockSku, parseEngineCsv, pendingSkuSets, validateGrabTemplate, type EngineBranch } from './process-engine'
 
 export const PENDING_BRANCHES = ['SRC', 'SSS', 'KKL', 'WRD', 'ONN'] as const
 export type PendingBranch = typeof PENDING_BRANCHES[number]
+export type PendingViewFilter = 'all' | 'formula' | 'promaxx' | 'manual'
 // formulaCents is absent in pairs closed before the R05.105 formula was compared. Those match on GRAB alone.
 export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null; formulaCents?: number | null }
 export interface PendingSkuEntry {
@@ -111,6 +112,55 @@ export function pendingBranchCoverage(sku: unknown, sets: Record<EngineBranch, S
   const present = ENGINE_BRANCHES.filter(branch => sets[branch].has(key))
   const missing = ENGINE_BRANCHES.filter(branch => !sets[branch].has(key))
   return { present, missing, complete: missing.length === 0 }
+}
+
+function matchesPendingViewFilter(
+  entry: PendingSkuEntry,
+  branch: EngineBranch,
+  filter: PendingViewFilter,
+  checks: ReadonlyMap<string, PendingPriceCheck>,
+): boolean {
+  if (filter === 'all') return true
+  const branchName = branch.toUpperCase() as PendingBranch
+  if (filter === 'manual') {
+    const manual = entry.manualBranches ?? (entry.branches?.length ? entry.branches : ['SRC', 'SSS', 'KKL'])
+    return manual.includes(branchName)
+  }
+  const check = checks.get(normalizeStockSku(entry.sku))
+  const target = filter === 'promaxx' ? check?.promaxx : check?.formula
+  return comparePendingPrices(check?.prices[branch], target) === 'diff'
+}
+
+export function filterPendingBranchEntries(
+  entries: PendingSkuEntry[],
+  branch: EngineBranch,
+  filter: PendingViewFilter,
+  checks: ReadonlyMap<string, PendingPriceCheck>,
+): PendingSkuEntry[] {
+  const branchName = branch.toUpperCase() as PendingBranch
+  return entries.filter(entry => entry.branches.includes(branchName) && matchesPendingViewFilter(entry, branch, filter, checks))
+}
+
+export function selectPendingRunSkuSets(
+  entries: PendingSkuEntry[],
+  checks: ReadonlyMap<string, PendingPriceCheck>,
+  filters: Partial<Record<EngineBranch, PendingViewFilter>> = {},
+  excluded: Partial<Record<EngineBranch, ReadonlySet<string>>> = {},
+): Record<EngineBranch, Set<string>> {
+  const activeSets = pendingSkuSets(entries)
+  const bySku = new Map(entries.map(entry => [normalizeStockSku(entry.sku), entry]))
+  const result: Record<EngineBranch, Set<string>> = { src: new Set(), sss: new Set(), kkl: new Set() }
+  for (const branch of ENGINE_BRANCHES) {
+    const filter = filters[branch] ?? 'all'
+    const skip = excluded[branch]
+    for (const sku of activeSets[branch]) {
+      if (skip?.has(sku)) continue
+      if (filter === 'all') { result[branch].add(sku); continue }
+      const entry = bySku.get(sku)
+      if (entry && matchesPendingViewFilter(entry, branch, filter, checks)) result[branch].add(sku)
+    }
+  }
+  return result
 }
 
 export function buildPendingPriceChecks(products: Record<string, unknown>[], parse: PendingPriceParser): Map<string, PendingPriceCheck> {

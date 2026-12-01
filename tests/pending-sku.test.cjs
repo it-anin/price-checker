@@ -455,3 +455,84 @@ test('product Pending coverage follows the union of manual and automatic branche
   entries = pending.mutatePendingEntries(entries, { kind: 'removeBranch', sku: '001', branch: 'src' }).entries
   assert.equal(coverage().complete, true, 'Automatic SRC membership remains after manual SRC removal')
 })
+
+test('selectPendingRunSkuSets defaults to pendingSkuSets and supports per-branch filters without non-PENDING rows', () => {
+  const checks = pending.buildPendingPriceChecks([
+    product('00001', { src_price: '0', promaxx_price: '50', new_promaxx_price: '0' }),
+    product('00002', { sss_price: '120', promaxx_price: '120', new_promaxx_price: '150' }),
+    product('00003', { kkl_price: '0', promaxx_price: '0', new_promaxx_price: '0' }),
+    product('00004', { kkl_price: '10', promaxx_price: '25', new_promaxx_price: '10' }),
+    product('NONPENDING', { kkl_price: '10', promaxx_price: '999', new_promaxx_price: '10' }),
+  ], parsePrice)
+  const entries = normalize([
+    { sku: '00001', branches: ['SRC', 'SSS'], manualBranches: ['SRC'], autoPriceBranches: ['SSS'] },
+    { sku: '00002', branches: ['SRC', 'SSS'], manualBranches: ['SRC'], autoPriceBranches: ['SSS'] },
+    { sku: '00003', branches: ['KKL', 'WRD'], manualBranches: ['KKL', 'WRD'], autoPriceBranches: [] },
+    { sku: '00004', branches: ['KKL'], manualBranches: ['KKL'], autoPriceBranches: [] },
+    { sku: 'CLOSED', branches: [], manualBranches: [], autoPriceBranches: [], resolvedPrices: { src: { grabCents: 100, promaxxCents: 100 } } },
+    { sku: 'LEGACY' },
+    { sku: 'OLD', branches: ['WRD', 'ONN'] },
+  ])
+
+  assert.deepEqual(pending.selectPendingRunSkuSets(entries, checks), engine.pendingSkuSets(entries))
+
+  const scoped = pending.selectPendingRunSkuSets(entries, checks, { src: 'manual', sss: 'formula', kkl: 'promaxx' })
+  assert.deepEqual([...scoped.src], ['00001', '00002', 'LEGACY'])
+  assert.deepEqual([...scoped.sss], ['00001', '00002'])
+  assert.deepEqual([...scoped.kkl], ['00004'])
+  assert.equal(scoped.kkl.has('NONPENDING'), false, 'non-PENDING rows are never pulled in by GRAB != PROMAXX')
+
+  // Missing GRAB price must not match formula filter even when held automatically
+  const missingGrabChecks = pending.buildPendingPriceChecks([
+    { 'รหัสสินค้า (SKU NUMBER)': '00002', '*ชื่อสินค้า (NAME)': 'สินค้า 00002', branch: 'sss', promaxx_price: '120', new_promaxx_price: '150' },
+  ], parsePrice)
+  const formulaMissing = pending.selectPendingRunSkuSets(entries, missingGrabChecks, { sss: 'formula' })
+  assert.equal(formulaMissing.sss.has('00002'), false)
+})
+
+test('selectPendingRunSkuSets applies per-branch SKU exclusions and matches filterPendingBranchEntries', () => {
+  const checks = pending.buildPendingPriceChecks([
+    product('00001', { src_price: '90', sss_price: '90', promaxx_price: '100', new_promaxx_price: '100' }),
+    product('00002', { src_price: '100', sss_price: '90', promaxx_price: '100', new_promaxx_price: '100' }),
+  ], parsePrice)
+  const entries = normalize([
+    { sku: '00001', branches: ['SRC', 'SSS'], manualBranches: ['SRC'], autoPriceBranches: ['SRC', 'SSS'] },
+    { sku: '00002', branches: ['SRC', 'SSS'], manualBranches: ['SRC'], autoPriceBranches: ['SSS'] },
+  ])
+
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'src', 'formula', checks).map(e => e.sku), ['00001'])
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'src', 'manual', checks).map(e => e.sku), ['00001', '00002'])
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'sss', 'formula', checks).map(e => e.sku), ['00001', '00002'])
+
+  const excluded = { src: new Set(['00002']), sss: new Set(['00001', '00002']) }
+  const selected = pending.selectPendingRunSkuSets(entries, checks, { src: 'manual', sss: 'all' }, excluded)
+  assert.deepEqual([...selected.src], ['00001'])
+  assert.deepEqual([...selected.sss], [])
+})
+
+test('processGrabTemplate suppresses only chosen PENDING SKUs and keeps unchecked or filtered-out SKUs in stock', () => {
+  const report = { name: 'src.csv', branch: 'src', stock: new Map([['001', 10], ['002', 10], ['003', 10]]), rowCount: 3, encoding: 'UTF-8' }
+  const template = [
+    'StoreID,ItemID,ITEMNAME,ITEMCODE,CURRENTSTOCK,MAXSTOCK,G,H,I,J,K,L,M,N,O,ITEMSTATUS',
+    `${engine.ENGINE_STORES.src},id1,ยา 1,001,1,1,,,,,,,,,,in stock`,
+    `${engine.ENGINE_STORES.src},id2,ยา 2,002,1,1,,,,,,,,,,in stock`,
+    `${engine.ENGINE_STORES.src},id3,ยา 3,003,1,1,,,,,,,,,,in stock`,
+  ].join('\n')
+  const checks = pending.buildPendingPriceChecks([
+    product('001', { src_price: '110', new_promaxx_price: '120' }),
+    product('002', { src_price: '110', new_promaxx_price: '120' }),
+    product('003', { src_price: '120', new_promaxx_price: '120' }),
+  ], parsePrice)
+  const entries = normalize([
+    { sku: '001', branches: ['SRC'], manualBranches: [], autoPriceBranches: ['SRC'] },
+    { sku: '002', branches: ['SRC'], manualBranches: [], autoPriceBranches: ['SRC'] },
+    { sku: '003', branches: ['SRC'], manualBranches: ['SRC'], autoPriceBranches: [] },
+  ])
+  // Choose GRAB != R05.105 (excludes manual-only 003) and untick 002
+  const runPending = pending.selectPendingRunSkuSets(entries, checks, { src: 'formula' }, { src: new Set(['002']) })
+  const output = engine.processGrabTemplate('GRAB_SRC.CSV', template, report, 2, runPending.src)
+  const rows = engine.parseEngineCsv(output.content).rows
+  assert.equal(rows[1][4], ''); assert.equal(rows[1][15], 'out-of-stock indefinitely')
+  assert.equal(rows[2][4], '8'); assert.equal(rows[2][15], 'in stock')
+  assert.equal(rows[3][4], '8'); assert.equal(rows[3][15], 'in stock')
+})
