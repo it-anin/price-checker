@@ -1,0 +1,919 @@
+<!doctype html>
+<html lang="th" data-view="all">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>PROCESS ENGINE · 10 Branch Stock Card Designs</title>
+<style>
+:root{
+  --paper:#f6f3ed;
+  --ink:#3d3329;
+  --muted:#74786b;
+  --line:#e3e5dd;
+  --accent:#b86521;
+  --accent-dark:#934a13;
+  --soft:#fae8d5;
+  --green:#456e50;
+  --green-soft:#edf4e9;
+  --font:"Noto Sans Thai","Leelawadee UI",Tahoma,system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;
+  background:var(--paper);
+  color:var(--ink);
+  font:14px/1.65 var(--font);
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,p{margin:0}
+button{font:inherit;cursor:pointer;color:inherit}
+button:disabled{cursor:wait}
+button:focus-visible,a:focus-visible{outline:3px solid #bd783b;outline-offset:3px}
+svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.svg-library{position:absolute;width:0;height:0;overflow:hidden}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+.shell{width:min(1320px,100%);margin:auto;padding:26px 32px 38px}
+.masthead{
+  display:flex;align-items:center;justify-content:space-between;gap:20px;
+  padding-bottom:22px;border-bottom:1px solid var(--line);
+}
+.brand{display:flex;align-items:center;gap:12px;font:700 11px/1.4 Arial,sans-serif;letter-spacing:1.5px}
+.brand-mark{
+  width:34px;height:34px;border-radius:10px;background:var(--accent);color:#fff;
+  display:grid;place-items:center;
+}
+.brand-mark svg{width:19px;height:19px}
+.brand-sub{display:block;font-size:9px;letter-spacing:1.2px;color:var(--muted);margin-top:4px;font-weight:600}
+.top-actions{display:flex;align-items:center;gap:14px}
+.edition{font:600 10px Arial,sans-serif;letter-spacing:1.2px;color:var(--muted)}
+
+.ghost{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  border:1px solid #d9ddd0;border-radius:8px;background:#ffffffc4;color:var(--ink);
+  padding:8px 13px;font-size:12px;font-weight:600;min-height:38px;white-space:nowrap;
+  transition:border-color .15s,background .15s;
+}
+.ghost:hover{border-color:#c4aa8a;background:#fff}
+.ghost svg{width:15px;height:15px}
+
+.hero{
+  display:flex;align-items:flex-end;justify-content:space-between;gap:32px;
+  padding:28px 0 24px;
+}
+.eyebrow{font:700 9px Arial,sans-serif;letter-spacing:2px;text-transform:uppercase;color:var(--accent);margin-bottom:8px}
+h1{font-size:clamp(25px,2.8vw,36px);line-height:1.4;letter-spacing:-.6px;font-weight:700}
+h1 .dot{color:var(--accent)}
+.hero-copy p{margin-top:6px;color:var(--muted);font-size:13px;max-width:680px}
+.hero-badge{
+  flex-shrink:0;padding:12px 16px;border:1px dashed #d5d7ca;border-radius:11px;
+  background:#fbfaf6;font-size:11px;color:var(--muted);line-height:1.7;
+}
+.hero-badge strong{display:block;color:var(--ink);font-size:12px}
+
+.toolbar{
+  display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;
+  background:#eceadf;border:1px solid #e1dfd3;padding:10px 12px;border-radius:12px;
+  margin-bottom:18px;
+}
+.control-group{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.control-label{font-size:11px;color:var(--muted);margin:0 8px 0 4px;font-weight:600}
+.seg-btn{
+  border:0;border-radius:7px;padding:7px 12px;background:transparent;color:#6f7266;
+  font-size:12px;font-weight:600;min-height:35px;white-space:nowrap;
+  transition:background .15s,color .15s,box-shadow .15s;
+}
+.seg-btn:hover{color:var(--ink)}
+.seg-btn[aria-pressed="true"]{
+  background:#fff;color:var(--accent-dark);box-shadow:0 1px 4px #3d33290e;
+}
+
+.solo-strip{
+  display:none;flex-wrap:wrap;gap:6px;margin-bottom:18px;
+  padding:10px 12px;background:#faf8f3;border:1px solid var(--line);border-radius:11px;
+}
+html[data-view="single"] .solo-strip{display:flex}
+.solo-chip{
+  display:inline-flex;align-items:center;gap:6px;border:1px solid #dfe2d7;border-radius:7px;
+  background:#fff;padding:6px 10px;font-size:11px;color:var(--muted);min-height:33px;
+}
+.solo-chip strong{font:700 10px Arial,sans-serif;color:var(--ink)}
+.solo-chip[aria-pressed="true"]{border-color:var(--accent);background:var(--soft);color:var(--accent-dark)}
+.solo-chip[aria-pressed="true"] strong{color:var(--accent-dark)}
+
+.designs-stack{display:grid;gap:22px}
+.design-block{
+  background:#fcfbf8;border:1px solid var(--line);border-radius:15px;overflow:hidden;
+  transition:border-color .2s,box-shadow .2s;
+}
+.design-block.is-selected{
+  border-color:var(--accent);
+  box-shadow:0 0 0 2px #b865211c,0 10px 26px #4034290c;
+}
+.design-head{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
+  padding:15px 20px;background:#fff;border-bottom:1px solid #eceee5;
+}
+.design-meta{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.design-num{
+  display:grid;place-items:center;min-width:48px;height:30px;padding:0 8px;
+  border-radius:7px;background:#f4f3ec;border:1px solid #e5e5da;
+  font:700 11px Arial,sans-serif;letter-spacing:.6px;color:#6c7361;flex-shrink:0;
+}
+.design-block.is-selected .design-num{background:var(--soft);border-color:#e8c49f;color:var(--accent-dark)}
+.design-title-wrap{min-width:0}
+.design-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.design-title-row h2{font:700 16px/1.4 Arial,var(--font);letter-spacing:-.2px}
+.recommend{
+  font-size:10px;font-weight:700;color:var(--accent-dark);background:#fff0dc;
+  border:1px solid #f3dfc6;padding:1px 7px;border-radius:5px;white-space:nowrap;
+}
+.design-note{font-size:12px;color:var(--muted);margin-top:2px}
+.design-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.act-btn{
+  display:inline-flex;align-items:center;gap:5px;border:1px solid #dfe2d7;border-radius:7px;
+  background:#fff;color:#636a58;padding:6px 11px;font-size:11px;font-weight:600;min-height:33px;
+}
+.act-btn:hover{border-color:#c8b093;color:var(--accent-dark);background:#fffaf3}
+.act-btn svg{width:13px;height:13px}
+.act-btn.choose[aria-pressed="true"]{
+  background:var(--accent);border-color:var(--accent);color:#fff;
+}
+
+/* Realistic 01 / PREPARE workspace frame */
+.stage-frame{padding:20px;background:#f6f4ee}
+.pe-card{
+  background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;min-width:0;
+  box-shadow:0 2px 8px #3d332905;
+}
+.pe-card-heading{
+  display:flex;justify-content:space-between;gap:18px;align-items:center;margin-bottom:18px;
+}
+.pc-eyebrow{display:block;font:700 9px Arial,sans-serif;letter-spacing:2.1px;color:#7b8b7e}
+.pe-card h3{font-size:17px;font-weight:700;margin:4px 0 3px;color:var(--ink)}
+.pe-card-sub{color:#717868;font-size:12px;line-height:1.7}
+.pe-mssql-button{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-inline-size:168px;min-height:40px;padding:8px 14px;
+  border:1px solid #dce1d6;border-radius:8px;background:#fff;color:var(--ink);
+  font-size:12px;font-weight:700;white-space:nowrap;
+  transition:border-color .15s,background .15s,color .15s;
+}
+.pe-mssql-button:hover:not(:disabled){border-color:#c3ae94;background:#fffaf2}
+.pe-mssql-button.is-loading:disabled{
+  opacity:1;cursor:wait;border-color:#dbb995;background:#fffaf3;color:#a45d24;
+}
+.pe-mssql-button-icon{display:grid;place-items:center;width:20px;height:20px;flex-shrink:0}
+.pe-mssql-button-icon svg{width:15px;height:15px}
+.pe-mssql-orbit{position:relative;display:grid;place-items:center;width:20px;height:20px}
+.pe-mssql-orbit svg{width:12px;height:12px;opacity:.85}
+.pe-mssql-orbit::before{
+  content:'';position:absolute;inset:0;border:1px solid currentColor;border-radius:50%;opacity:.18;
+}
+.pe-mssql-orbit::after{
+  content:'';position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px;
+  border-radius:50%;background:currentColor;animation:pe-mssql-orbit 1.4s linear infinite;
+}
+@keyframes pe-mssql-orbit{from{transform:rotate(0deg) translateX(9px)}to{transform:rotate(360deg) translateX(9px)}}
+
+.pe-branch-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+
+/* Shared card interactive helpers */
+.b-remove{
+  display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;
+  padding:4px 0;font-size:11px;font-weight:600;color:#6e7564;border-radius:5px;
+  transition:color .15s,background .15s;
+}
+.b-remove:hover{color:#a74c37}
+.b-remove svg{width:12px;height:12px}
+.b-wait-pill{
+  display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:700;
+  padding:3px 9px;border-radius:999px;background:#f0f1ea;color:#787e6f;white-space:nowrap;
+}
+.b-wait-copy{font-size:12px;color:#7a8071;margin-top:8px}
+
+/* =========================================================
+   01 — Clean Studio (Soft sage card, green check pill)
+   ========================================================= */
+.design-01 .bc{
+  border-radius:10px;padding:16px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;flex-direction:column;min-width:0;
+}
+.design-01 .bc.is-ready{border:1px solid #cddfcf;background:#f5f9f3}
+.design-01 .bc-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.design-01 .bc-code{font:700 14px Arial,sans-serif;letter-spacing:.3px;color:var(--ink)}
+.design-01 .bc-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  background:#e1f0e3;color:var(--green);font-size:10px;font-weight:700;
+}
+.design-01 .bc-pill svg{width:11px;height:11px;stroke-width:2.3}
+.design-01 .bc-msg{font-size:13px;font-weight:600;color:#2f4c36;line-height:1.55}
+.design-01 .b-remove{margin-top:12px;align-self:flex-start}
+
+/* =========================================================
+   02 — Left Accent Bar (White card, 4px sage left bar)
+   ========================================================= */
+.design-02 .bc{
+  position:relative;border-radius:10px;padding:16px 16px 14px 20px;
+  border:1px dashed #d5d9cd;background:#fafbf8;display:flex;flex-direction:column;
+}
+.design-02 .bc.is-ready{
+  border:1px solid #dfe5dc;background:#fff;box-shadow:0 2px 6px #3d332908;overflow:hidden;
+}
+.design-02 .bc.is-ready::before{
+  content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--green);
+}
+.design-02 .bc-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.design-02 .bc-code{font:700 14px Arial,sans-serif;color:var(--ink)}
+.design-02 .bc-tag{
+  font:700 10px Arial,sans-serif;letter-spacing:.5px;padding:2px 8px;border-radius:5px;
+  background:var(--green-soft);color:var(--green);border:1px solid #d4e4d6;
+}
+.design-02 .bc-msg{font-size:13px;font-weight:500;color:var(--ink);line-height:1.55}
+.design-02 .bc-foot{display:flex;justify-content:flex-end;margin-top:12px}
+
+/* =========================================================
+   03 — Icon Emblem Tile (2-col tile + text)
+   ========================================================= */
+.design-03 .bc{
+  border-radius:11px;padding:15px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;align-items:flex-start;gap:13px;
+}
+.design-03 .bc.is-ready{border:1px solid #d3e2d5;background:#f8fbf7}
+.design-03 .bc-emblem{
+  width:42px;height:42px;border-radius:10px;flex-shrink:0;display:grid;place-items:center;
+  background:#eef0e8;color:#838979;
+}
+.design-03 .bc.is-ready .bc-emblem{background:#e2f0e4;color:var(--green);border:1px solid #cce0cf}
+.design-03 .bc-emblem svg{width:19px;height:19px}
+.design-03 .bc-body{min-width:0;flex:1}
+.design-03 .bc-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.design-03 .bc-code{font:700 14px Arial,sans-serif}
+.design-03 .bc-dot{width:7px;height:7px;border-radius:50%;background:#568963}
+.design-03 .bc-msg{font-size:12.5px;font-weight:600;color:#35523c;line-height:1.55}
+.design-03 .b-remove{margin-top:8px}
+
+/* =========================================================
+   04 — Branch Monogram (Square branch chip + footer pill)
+   ========================================================= */
+.design-04 .bc{
+  border-radius:11px;padding:15px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;flex-direction:column;
+}
+.design-04 .bc.is-ready{border:1px solid #d8e1d7;background:#fff}
+.design-04 .bc-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.design-04 .bc-chip{
+  display:inline-grid;place-items:center;min-width:46px;height:30px;padding:0 10px;border-radius:7px;
+  font:700 12px Arial,sans-serif;letter-spacing:.7px;background:#eceee7;color:#737a69;
+}
+.design-04 .bc.is-ready .bc-chip{background:var(--green);color:#fff}
+.design-04 .bc-state{
+  display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--green);
+}
+.design-04 .bc-state i{width:6px;height:6px;border-radius:50%;background:var(--green)}
+.design-04 .bc-msg{font-size:13px;font-weight:600;color:var(--ink);line-height:1.55}
+.design-04 .b-remove{
+  margin-top:13px;align-self:flex-start;padding:4px 10px;border:1px solid #e2e5db;
+  border-radius:999px;background:#fafbf8;
+}
+.design-04 .b-remove:hover{border-color:#d8b3aa;background:#fdf4f2}
+
+/* =========================================================
+   05 — Split Header Strip (Tinted sage header + white body)
+   ========================================================= */
+.design-05 .bc{
+  border-radius:11px;overflow:hidden;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;flex-direction:column;
+}
+.design-05 .bc.is-ready{border:1px solid #cddfcf;background:#fff}
+.design-05 .bc-strip{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:10px 15px;background:#f1f3ec;border-bottom:1px dashed #dde0d4;
+}
+.design-05 .bc.is-ready .bc-strip{background:#edf5eb;border-bottom:1px solid #d5e5d6}
+.design-05 .bc-code{font:700 13px Arial,sans-serif;letter-spacing:.4px}
+.design-05 .bc-badge{
+  display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;color:var(--green);
+}
+.design-05 .bc-badge svg{width:13px;height:13px}
+.design-05 .bc-inner{padding:13px 15px;display:flex;flex-direction:column;flex:1}
+.design-05 .bc-msg{font-size:13px;font-weight:600;color:var(--ink);line-height:1.55}
+.design-05 .b-remove{margin-top:10px;align-self:flex-start}
+
+/* =========================================================
+   06 — Compact Strip (Streamlined horizontal layout)
+   ========================================================= */
+.design-06 .bc{
+  border-radius:10px;padding:14px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;align-items:center;gap:11px;
+}
+.design-06 .bc.is-ready{border:1px solid #cce0cf;background:#f5faf5}
+.design-06 .bc-circle{
+  width:28px;height:28px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;
+  background:#eceee6;color:#888e7f;
+}
+.design-06 .bc.is-ready .bc-circle{background:var(--green);color:#fff}
+.design-06 .bc-circle svg{width:14px;height:14px;stroke-width:2.3}
+.design-06 .bc-mid{min-width:0;flex:1}
+.design-06 .bc-code{
+  display:inline-block;font:700 11px Arial,sans-serif;letter-spacing:.5px;
+  padding:1px 6px;border-radius:4px;background:#e3efe5;color:var(--green);margin-bottom:4px;
+}
+.design-06 .bc:not(.is-ready) .bc-code{background:#eceee7;color:#747b69}
+.design-06 .bc-msg{font-size:12.5px;font-weight:600;color:#2e4835;line-height:1.45}
+.design-06 .bc-x{
+  width:28px;height:28px;border-radius:7px;border:1px solid #dce3da;background:#fff;
+  color:#798171;display:grid;place-items:center;flex-shrink:0;
+}
+.design-06 .bc-x:hover{border-color:#d8b3aa;color:#a74c37;background:#fdf4f2}
+.design-06 .bc-x svg{width:12px;height:12px}
+
+/* =========================================================
+   07 — Top Cap Elevated (White card, 3px sage top cap, footer)
+   ========================================================= */
+.design-07 .bc{
+  border-radius:10px;padding:15px 16px 12px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;flex-direction:column;
+}
+.design-07 .bc.is-ready{
+  border:1px solid #dfe4da;border-top:3px solid var(--green);background:#fff;
+  box-shadow:0 4px 12px #3d33290a;
+}
+.design-07 .bc-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.design-07 .bc-code{font:700 15px Arial,sans-serif;color:var(--ink)}
+.design-07 .bc-msg{font-size:13px;font-weight:600;color:#35513c;line-height:1.55}
+.design-07 .bc-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:13px;padding-top:10px;border-top:1px solid #eef1ea;
+}
+.design-07 .bc-ok{font-size:11px;font-weight:700;color:var(--green)}
+.design-07 .b-remove{padding:2px 0}
+
+/* =========================================================
+   08 — Warm Ledger Stamp (Ivory paper, dashed rule, stamp)
+   ========================================================= */
+.design-08 .bc{
+  border-radius:9px;padding:15px 16px;border:1px dashed #d5d6c9;background:#faf9f4;
+  display:flex;flex-direction:column;
+}
+.design-08 .bc.is-ready{border:1px solid #d9d6c7;background:#fdfcf8}
+.design-08 .bc-top{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding-bottom:10px;border-bottom:1px dashed #dfdccc;margin-bottom:10px;
+}
+.design-08 .bc-code{font:700 14px Arial,sans-serif;letter-spacing:.6px}
+.design-08 .bc-stamp{
+  display:inline-flex;align-items:center;gap:4px;font:700 9px Arial,sans-serif;letter-spacing:.9px;
+  padding:2px 7px;border:1.5px solid #638e6d;border-radius:4px;color:var(--green);background:#f1f8f2;
+}
+.design-08 .bc-stamp svg{width:10px;height:10px;stroke-width:2.5}
+.design-08 .bc-msg{font-size:13px;font-weight:600;color:var(--ink);line-height:1.55}
+.design-08 .b-remove{margin-top:11px;align-self:flex-start}
+
+/* =========================================================
+   09 — Deep Sage Contrast (Forest-sage ready card, light text)
+   ========================================================= */
+.design-09 .bc{
+  border-radius:11px;padding:16px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;flex-direction:column;
+}
+.design-09 .bc.is-ready{
+  border:1px solid #284231;background:#2f4b38;color:#f5f4ec;
+  box-shadow:0 6px 16px #2842311f;
+}
+.design-09 .bc-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.design-09 .bc-code{font:700 15px Arial,sans-serif;letter-spacing:.4px}
+.design-09 .bc.is-ready .bc-code{color:#fff}
+.design-09 .bc-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;
+  background:#ffffff1f;color:#d6ecd8;font-size:10px;font-weight:700;
+}
+.design-09 .bc-pill svg{width:11px;height:11px;stroke-width:2.4}
+.design-09 .bc-msg{font-size:13px;font-weight:500;color:#eef5ee;line-height:1.55}
+.design-09 .bc.is-ready .b-remove{color:#c9dacb;margin-top:12px;align-self:flex-start}
+.design-09 .bc.is-ready .b-remove:hover{color:#ffd6cc}
+
+/* =========================================================
+   10 — Minimal Check (Quiet ring + clean typography, no pills)
+   ========================================================= */
+.design-10 .bc{
+  border-radius:10px;padding:16px;border:1px dashed #d5d9cd;background:#fafbf8;
+  display:flex;flex-direction:column;
+}
+.design-10 .bc.is-ready{border:1px solid #dbe4d9;background:#fff}
+.design-10 .bc-top{display:flex;align-items:center;gap:9px;margin-bottom:9px}
+.design-10 .bc-ring{
+  width:22px;height:22px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;
+  border:1.5px solid #c5cbbd;color:#8e9485;
+}
+.design-10 .bc.is-ready .bc-ring{border-color:#74a27f;background:#edf5ee;color:var(--green)}
+.design-10 .bc-ring svg{width:12px;height:12px;stroke-width:2.3}
+.design-10 .bc-code{font:700 14px Arial,sans-serif;color:var(--ink)}
+.design-10 .bc-msg{font-size:13px;font-weight:500;color:#39523f;line-height:1.55}
+.design-10 .b-remove{margin-top:11px;align-self:flex-start}
+
+.footer{
+  display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;
+  padding-top:24px;color:var(--muted);font-size:12px;
+}
+.selection-status{color:var(--accent-dark);font-weight:600}
+.legend{display:flex;align-items:center;gap:8px}
+.legend-dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+
+/* Solo HTML export mode */
+body.is-solo .toolbar,
+body.is-solo .solo-strip,
+body.is-solo .hero-badge,
+body.is-solo .design-actions .choose,
+body.is-solo .design-actions [data-export],
+body.is-solo .footer{display:none}
+body.is-solo .shell{max-width:1080px}
+
+@media(max-width:959px){
+  .shell{padding:22px 20px 30px}
+  .hero{flex-direction:column;align-items:flex-start;gap:16px}
+  .pe-branch-grid{grid-template-columns:1fr;gap:10px}
+}
+@media(max-width:619px){
+  .shell{padding:16px 14px 26px}
+  .edition{display:none}
+  .masthead{padding-bottom:16px}
+  .hero{padding:20px 0 18px}
+  .toolbar{padding:9px}
+  .control-label{display:none}
+  .seg-btn{font-size:11px;padding:7px 9px}
+  .design-head{padding:13px 14px}
+  .stage-frame{padding:12px}
+  .pe-card{padding:15px}
+  .pe-card-heading{flex-direction:column;align-items:stretch;gap:12px}
+  .pe-mssql-button{width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .pe-mssql-orbit::after{transform:translateX(9px)}
+}
+</style>
+</head>
+<body>
+<svg class="svg-library" aria-hidden="true"><defs>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 6a8 8 0 0 1 13 3M5 15a8 8 0 0 0 13 3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-14-2 16"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="m3 7 9-4 9 4-9 4-9-4Zm0 0v10l9 4 9-4V7M12 11v10"/></symbol>
+</defs></svg>
+
+<div class="shell">
+  <header class="masthead">
+    <div class="brand">
+      <span class="brand-mark"><svg aria-hidden="true"><use href="#i-box"/></svg></span>
+      <span>ANIN / PROCESS ENGINE<span class="brand-sub">BRANCH STOCK CARD STUDIES</span></span>
+    </div>
+    <div class="top-actions">
+      <span class="edition">10 DESIGNS · OFFLINE HTML</span>
+      <button class="ghost" id="download-gallery" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg>บันทึก HTML</button>
+    </div>
+  </header>
+
+  <section class="hero" aria-labelledby="page-title">
+    <div class="hero-copy">
+      <div class="eyebrow">01 / PREPARE · BRANCH CARDS</div>
+      <h1 id="page-title">10 ดีไซน์การ์ดสาขา Promaxx<span class="dot">.</span></h1>
+      <p id="hero-desc">การ์ดแต่ละสาขา (SRC, SSS, KKL) แสดงข้อความ “สาขา … ดึงสต็อกสินค้าจาก Promaxx แล้ว” แบบกระชับ ลองกด “นำไฟล์ออก” หรือ “ดึงจากฐานข้อมูล” ในแต่ละแบบได้ทันที</p>
+    </div>
+    <div class="hero-badge">
+      <strong>กติกาข้อมูลในการ์ดใหม่</strong>
+      <span>แสดงเฉพาะชื่อสาขา (SRC, SSS, KKL), สถานะดึงสต็อก Promaxx และปุ่มนำไฟล์ออก</span>
+    </div>
+  </section>
+
+  <div class="toolbar" aria-label="ควบคุมตัวอย่าง">
+    <div class="control-group" role="group" aria-label="สถานะข้อมูลจำลอง">
+      <span class="control-label">สถานะตัวอย่าง</span>
+      <button class="seg-btn" type="button" data-preset="all" aria-pressed="true">ดึงครบ 3 สาขา</button>
+      <button class="seg-btn" type="button" data-preset="mixed" aria-pressed="false">บางสาขา (2/3)</button>
+      <button class="seg-btn" type="button" data-preset="empty" aria-pressed="false">รอข้อมูลทั้งหมด (0/3)</button>
+    </div>
+    <div class="control-group" role="group" aria-label="มุมมอง">
+      <span class="control-label">มุมมอง</span>
+      <button class="seg-btn" type="button" data-view-mode="all" aria-pressed="true">ดูครบทั้ง 10 แบบ</button>
+      <button class="seg-btn" type="button" data-view-mode="single" aria-pressed="false">ดูทีละแบบ</button>
+    </div>
+  </div>
+
+  <nav class="solo-strip" id="solo-strip" aria-label="เลือกดูทีละดีไซน์"></nav>
+
+  <main class="designs-stack" id="designs-stack" aria-label="ตัวอย่างการ์ดสาขา 10 แบบ"></main>
+
+  <footer class="footer">
+    <p id="selection-status" class="selection-status">เลือกแบบที่ชอบ แล้วแจ้งหมายเลข 01–10 เพื่อนำไปใช้กับหน้า PROCESS ENGINE จริง</p>
+    <p class="legend"><span class="legend-dot"></span>เดโมจำลอง · ใช้งานแบบออฟไลน์ได้โดยไม่ต้องต่อเซิร์ฟเวอร์</p>
+  </footer>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+'use strict';
+const BRANCHES = ['SRC', 'SSS', 'KKL'];
+
+const designs = [
+  {
+    id: '01',
+    name: 'Clean Studio',
+    slug: 'clean-studio',
+    recommended: true,
+    note: 'พื้นสีเขียวอ่อนละมุนพร้อมป้าย “พร้อมใช้งาน” ต่อยอดจากโทนเดิมของหน้าแอป'
+  },
+  {
+    id: '02',
+    name: 'Left Accent Bar',
+    slug: 'left-accent-bar',
+    note: 'การ์ดสีขาวสะอาดคาดแถบสีเขียวด้านซ้าย พร้อมป้าย Promaxx มุมขวาบน'
+  },
+  {
+    id: '03',
+    name: 'Icon Emblem Tile',
+    slug: 'icon-emblem-tile',
+    note: 'จัดไอคอนสัญลักษณ์ไว้ด้านซ้ายคู่กับข้อความสถานะ อ่านแยกแต่ละสาขาได้รวดเร็ว'
+  },
+  {
+    id: '04',
+    name: 'Branch Monogram',
+    slug: 'branch-monogram',
+    note: 'เน้นป้ายรหัสสาขา SRC / SSS / KKL ทรงสี่เหลี่ยมมุมมน พร้อมปุ่มนำไฟล์ออกทรงแคปซูล'
+  },
+  {
+    id: '05',
+    name: 'Split Header Strip',
+    slug: 'split-header-strip',
+    note: 'แยกแถบหัวการ์ดสีเขียวอ่อนออกจากส่วนเนื้อหาสีขาว ดูเป็นสัดส่วนชัดเจน'
+  },
+  {
+    id: '06',
+    name: 'Compact Strip',
+    slug: 'compact-strip',
+    note: 'รูปทรงกะทัดรัดประหยัดพื้นที่แนวตั้ง วางปุ่มกากบาทนำไฟล์ออกไว้ด้านขวา'
+  },
+  {
+    id: '07',
+    name: 'Top Cap Elevated',
+    slug: 'top-cap-elevated',
+    note: 'คาดเส้นสีเขียวด้านบนพร้อมเงาบางเบา แยกส่วนท้ายการ์ดสำหรับสถานะและปุ่มนำออก'
+  },
+  {
+    id: '08',
+    name: 'Warm Ledger Stamp',
+    slug: 'warm-ledger-stamp',
+    note: 'โทนกระดาษอุ่นคั่นด้วยเส้นประและตราประทับ PROMAXX สไตล์เอกสารสตูดิโอ'
+  },
+  {
+    id: '09',
+    name: 'Deep Sage Contrast',
+    slug: 'deep-sage-contrast',
+    note: 'พื้นเขียวเข้มตัวอักษรสีขาวนวล ตัดกับสถานะรอข้อมูลให้สังเกตได้ทันทีที่ดึงเสร็จ'
+  },
+  {
+    id: '10',
+    name: 'Minimal Check',
+    slug: 'minimal-check',
+    note: 'เรียบง่ายที่สุด ตัดป้ายตกแต่งทั้งหมดออก เหลือเพียงวงกลมติ๊กถูก รหัสสาขา และข้อความ'
+  }
+];
+
+const soloId = document.documentElement.dataset.solo || null;
+const visibleDesigns = soloId ? designs.filter(d => d.id === soloId) : designs;
+
+const stateByDesign = new Map();
+designs.forEach(d => {
+  stateByDesign.set(d.id, { SRC: true, SSS: true, KKL: true });
+});
+
+const loadingDesigns = new Set();
+let activePreset = 'all';
+let viewMode = 'all';
+let focusedId = visibleDesigns[0] ? visibleDesigns[0].id : '01';
+let selectedId = null;
+
+function svgIcon(name) {
+  return '<svg aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+}
+
+function readyMessage(branch) {
+  return 'สาขา ' + branch + ' ดึงสต็อกสินค้าจาก Promaxx แล้ว';
+}
+
+function renderCard01(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-code">' + branch + '</span>' +
+    (ready ? '<span class="bc-pill">' + svgIcon('check') + 'พร้อมใช้งาน</span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+      : '<p class="b-wait-copy">กดดึงจากฐานข้อมูลเพื่ออัปเดตสต็อก</p>') +
+  '</div>';
+}
+
+function renderCard02(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-code">' + branch + '</span>' +
+    (ready ? '<span class="bc-tag">Promaxx</span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><div class="bc-foot"><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button></div>'
+      : '<p class="b-wait-copy">ดึงจากฐานข้อมูล</p>') +
+  '</div>';
+}
+
+function renderCard03(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-emblem" aria-hidden="true">' + svgIcon(ready ? 'check' : 'clock') + '</div>' +
+    '<div class="bc-body">' +
+      '<div class="bc-head"><span class="bc-code">' + branch + '</span>' +
+      (ready ? '<span class="bc-dot" aria-hidden="true"></span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+      '</div>' +
+      (ready
+        ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+        : '<p class="b-wait-copy">กดดึงจากฐานข้อมูล</p>') +
+    '</div>' +
+  '</div>';
+}
+
+function renderCard04(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-chip">' + branch + '</span>' +
+    (ready ? '<span class="bc-state"><i></i>พร้อมประมวลผล</span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+      : '<p class="b-wait-copy">กดดึงจากฐานข้อมูลเพื่ออัปเดตสต็อก</p>') +
+  '</div>';
+}
+
+function renderCard05(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-strip"><span class="bc-code">' + branch + '</span>' +
+    (ready ? '<span class="bc-badge">' + svgIcon('check') + 'ดึงข้อมูลแล้ว</span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    '<div class="bc-inner">' +
+      (ready
+        ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+        : '<p class="b-wait-copy">ดึงจากฐานข้อมูล</p>') +
+    '</div>' +
+  '</div>';
+}
+
+function renderCard06(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<span class="bc-circle" aria-hidden="true">' + svgIcon(ready ? 'check' : 'clock') + '</span>' +
+    '<div class="bc-mid">' +
+      '<span class="bc-code">' + branch + '</span>' +
+      (ready
+        ? '<p class="bc-msg">' + readyMessage(branch) + '</p>'
+        : '<p class="b-wait-copy">รอข้อมูล · ดึงจากฐานข้อมูล</p>') +
+    '</div>' +
+    (ready
+      ? '<button class="bc-x" type="button" data-remove="' + branch + '" title="นำไฟล์ออก" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + '</button>'
+      : '') +
+  '</div>';
+}
+
+function renderCard07(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-code">' + branch + '</span>' +
+    (ready ? '' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><div class="bc-foot"><span class="bc-ok">พร้อมใช้งาน</span><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button></div>'
+      : '<p class="b-wait-copy">กดดึงจากฐานข้อมูลเพื่ออัปเดตสต็อก</p>') +
+  '</div>';
+}
+
+function renderCard08(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-code">' + branch + '</span>' +
+    (ready ? '<span class="bc-stamp">' + svgIcon('check') + 'PROMAXX</span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+      : '<p class="b-wait-copy">ดึงจากฐานข้อมูล</p>') +
+  '</div>';
+}
+
+function renderCard09(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-code">' + branch + '</span>' +
+    (ready ? '<span class="bc-pill">' + svgIcon('check') + 'พร้อมใช้งาน</span>' : '<span class="b-wait-pill">รอข้อมูล</span>') +
+    '</div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+      : '<p class="b-wait-copy">กดดึงจากฐานข้อมูลเพื่ออัปเดตสต็อก</p>') +
+  '</div>';
+}
+
+function renderCard10(branch, ready) {
+  return '<div class="bc' + (ready ? ' is-ready' : '') + '">' +
+    '<div class="bc-top"><span class="bc-ring" aria-hidden="true">' + svgIcon(ready ? 'check' : 'clock') + '</span><span class="bc-code">' + branch + '</span></div>' +
+    (ready
+      ? '<p class="bc-msg">' + readyMessage(branch) + '</p><button class="b-remove" type="button" data-remove="' + branch + '" aria-label="นำรายงาน ' + branch + ' ออก">' + svgIcon('close') + 'นำไฟล์ออก</button>'
+      : '<p class="b-wait-copy">รอข้อมูล · ดึงจากฐานข้อมูล</p>') +
+  '</div>';
+}
+
+const renderers = {
+  '01': renderCard01,
+  '02': renderCard02,
+  '03': renderCard03,
+  '04': renderCard04,
+  '05': renderCard05,
+  '06': renderCard06,
+  '07': renderCard07,
+  '08': renderCard08,
+  '09': renderCard09,
+  '10': renderCard10
+};
+
+function renderDesignBlock(design) {
+  const branchesState = stateByDesign.get(design.id);
+  const isBusy = loadingDesigns.has(design.id);
+  const isSelected = selectedId === design.id;
+  const renderer = renderers[design.id];
+  const cardsHtml = BRANCHES.map(b => renderer(b, Boolean(branchesState[b]))).join('');
+
+  return '<article class="design-block design-' + design.id + (isSelected ? ' is-selected' : '') + '" id="design-' + design.id + '" data-design-id="' + design.id + '">' +
+    '<header class="design-head">' +
+      '<div class="design-meta">' +
+        '<span class="design-num">' + design.id + ' / 10</span>' +
+        '<div class="design-title-wrap">' +
+          '<div class="design-title-row"><h2>' + design.name + '</h2>' + (design.recommended ? '<span class="recommend">แนะนำ</span>' : '') + '</div>' +
+          '<p class="design-note">' + design.note + '</p>' +
+        '</div>' +
+      '</div>' +
+      '<div class="design-actions">' +
+        '<button class="act-btn" type="button" data-export="' + design.id + '" aria-label="ดาวน์โหลด HTML แบบ ' + design.id + ' ' + design.name + '">' + svgIcon('code') + 'HTML</button>' +
+        '<button class="act-btn choose" type="button" data-choose="' + design.id + '" aria-pressed="' + String(isSelected) + '">' + (isSelected ? 'เลือกแล้ว' : 'เลือกแบบนี้') + '</button>' +
+      '</div>' +
+    '</header>' +
+    '<div class="stage-frame">' +
+      '<section class="pe-card" aria-label="ตัวอย่างส่วน 01 / PREPARE แบบ ' + design.id + '">' +
+        '<div class="pe-card-heading">' +
+          '<div><span class="pc-eyebrow">01 / PREPARE</span><h3>ดึงจำนวนสินค้าในระบบ</h3><p class="pe-card-sub">เข้าสู่ระบบก่อนดึงข้อมูล</p></div>' +
+          '<button class="pe-mssql-button' + (isBusy ? ' is-loading' : '') + '" type="button" data-load="' + design.id + '"' + (isBusy ? ' disabled aria-busy="true"' : ' aria-busy="false"') + '>' +
+            '<span class="pe-mssql-button-icon" aria-hidden="true">' + (isBusy ? '<span class="pe-mssql-orbit">' + svgIcon('db') + '</span>' : svgIcon('sync')) + '</span>' +
+            '<span>' + (isBusy ? 'กำลังดึงข้อมูล...' : 'ดึงจากฐานข้อมูล') + '</span>' +
+          '</button>' +
+        '</div>' +
+        '<div class="pe-branch-grid">' + cardsHtml + '</div>' +
+      '</section>' +
+    '</div>' +
+  '</article>';
+}
+
+function renderSoloStrip() {
+  const strip = document.getElementById('solo-strip');
+  strip.innerHTML = visibleDesigns.map(d =>
+    '<button class="solo-chip" type="button" data-focus="' + d.id + '" aria-pressed="' + String(d.id === focusedId) + '"><strong>' + d.id + '</strong><span>' + d.name + '</span></button>'
+  ).join('');
+}
+
+function renderAll() {
+  const stack = document.getElementById('designs-stack');
+  const list = (!soloId && viewMode === 'single')
+    ? visibleDesigns.filter(d => d.id === focusedId)
+    : visibleDesigns;
+  stack.innerHTML = list.map(renderDesignBlock).join('');
+  renderSoloStrip();
+}
+
+function applyPreset(preset) {
+  activePreset = preset;
+  designs.forEach(d => {
+    if (preset === 'all') stateByDesign.set(d.id, { SRC: true, SSS: true, KKL: true });
+    else if (preset === 'mixed') stateByDesign.set(d.id, { SRC: true, SSS: true, KKL: false });
+    else stateByDesign.set(d.id, { SRC: false, SSS: false, KKL: false });
+  });
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.preset === preset));
+  });
+  renderAll();
+  const labels = { all: 'ดึงครบ 3 สาขา', mixed: 'บางสาขา (2/3)', empty: 'รอข้อมูลทั้งหมด (0/3)' };
+  document.getElementById('announcement').textContent = 'เปลี่ยนสถานะตัวอย่างเป็น ' + labels[preset];
+}
+
+function setViewMode(mode) {
+  viewMode = mode;
+  document.documentElement.dataset.view = mode;
+  document.querySelectorAll('[data-view-mode]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.viewMode === mode));
+  });
+  renderAll();
+}
+
+function chooseDesign(id, announce) {
+  selectedId = id;
+  const design = designs.find(d => d.id === id);
+  if (!design) return;
+  document.getElementById('selection-status').textContent = 'เลือกแบบ ' + design.id + ' — ' + design.name;
+  if (announce) {
+    document.getElementById('announcement').textContent = 'เลือกแบบ ' + design.id + ' ' + design.name;
+    history.replaceState(null, '', '#style-' + design.id);
+  }
+  renderAll();
+}
+
+function triggerLoad(id) {
+  if (loadingDesigns.has(id)) return;
+  loadingDesigns.add(id);
+  renderAll();
+  setTimeout(() => {
+    loadingDesigns.delete(id);
+    stateByDesign.set(id, { SRC: true, SSS: true, KKL: true });
+    renderAll();
+    document.getElementById('announcement').textContent = 'ดึงข้อมูลสาขา SRC, SSS, KKL สำเร็จ';
+  }, 650);
+}
+
+function exportHtml(id) {
+  const design = id ? designs.find(d => d.id === id) : null;
+  const copy = document.documentElement.cloneNode(true);
+  if (design) copy.dataset.solo = design.id;
+  else delete copy.dataset.solo;
+  copy.dataset.view = 'all';
+  const clonedStack = copy.querySelector('#designs-stack');
+  if (clonedStack) clonedStack.innerHTML = '';
+  const clonedStrip = copy.querySelector('#solo-strip');
+  if (clonedStrip) clonedStrip.innerHTML = '';
+  copy.querySelector('title').textContent = design
+    ? 'Branch Stock Card ' + design.id + ' — ' + design.name
+    : 'PROCESS ENGINE · 10 Branch Stock Card Designs';
+  const blob = new Blob(['<!doctype html>\n' + copy.outerHTML], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = design
+    ? 'branch-stock-card-' + design.id + '-' + design.slug + '.html'
+    : 'branch-stock-cards-10-designs.html';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+if (soloId && visibleDesigns.length === 1) {
+  const solo = visibleDesigns[0];
+  document.body.classList.add('is-solo');
+  document.getElementById('page-title').textContent = solo.id + ' / ' + solo.name;
+  document.getElementById('hero-desc').textContent = solo.note;
+}
+
+document.querySelectorAll('[data-preset]').forEach(btn => {
+  btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+});
+
+document.querySelectorAll('[data-view-mode]').forEach(btn => {
+  btn.addEventListener('click', () => setViewMode(btn.dataset.viewMode));
+});
+
+document.getElementById('solo-strip').addEventListener('click', event => {
+  const btn = event.target.closest('[data-focus]');
+  if (!btn) return;
+  focusedId = btn.dataset.focus;
+  renderAll();
+});
+
+document.getElementById('designs-stack').addEventListener('click', event => {
+  const btn = event.target.closest('button');
+  if (!btn) return;
+  const block = btn.closest('[data-design-id]');
+  const designId = block ? block.dataset.designId : null;
+  if (btn.dataset.remove && designId) {
+    const cur = stateByDesign.get(designId);
+    cur[btn.dataset.remove] = false;
+    renderAll();
+    document.getElementById('announcement').textContent = 'นำรายงานสาขา ' + btn.dataset.remove + ' ออกแล้ว';
+  } else if (btn.dataset.load) {
+    triggerLoad(btn.dataset.load);
+  } else if (btn.dataset.export) {
+    exportHtml(btn.dataset.export);
+  } else if (btn.dataset.choose) {
+    chooseDesign(btn.dataset.choose, true);
+  }
+});
+
+document.getElementById('download-gallery').addEventListener('click', () => exportHtml(soloId));
+
+const savedHash = location.hash.match(/^#style-(\d{2})$/);
+if (savedHash && visibleDesigns.some(d => d.id === savedHash[1])) {
+  selectedId = savedHash[1];
+  focusedId = savedHash[1];
+  const d = designs.find(item => item.id === selectedId);
+  if (d) document.getElementById('selection-status').textContent = 'เลือกแบบ ' + d.id + ' — ' + d.name;
+}
+
+renderAll();
+</script>
+</body>
+</html>
