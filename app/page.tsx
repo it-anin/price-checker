@@ -2722,7 +2722,17 @@ async function confirmUpdatePrices() {
               </button></div>
             <div className="pe-branch-grid">{ENGINE_BRANCHES.map(branch => {
               const report = engineReports[branch]
-              return <div className={`pe-branch-report ${report ? 'is-ready' : ''}`} key={branch}><div><strong>{branch.toUpperCase()}</strong><span className={`pc-status ${report ? 'pc-status-matched' : 'pc-status-unpriced'}`}>{report ? (report.source === 'mssql' ? 'MSSQL' : 'อัปโหลดแล้ว') : 'รอข้อมูล'}</span></div>{report ? <><b>{report.name}</b><p>{report.stock.size.toLocaleString('th-TH')} SKUs · {report.source === 'mssql' && report.syncedAt ? `ข้อมูล ณ ${new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(report.syncedAt))}` : report.encoding}</p><button className="pc-text-button" disabled={Boolean(engineBusy)} aria-label={`นำรายงาน ${branch.toUpperCase()} ออก`} onClick={() => { setEngineReports(previous => { const next = { ...previous }; delete next[branch]; return next }); setEngineChecks(null); invalidateEngineResults() }}><WorkspaceIcon name="close" />นำไฟล์ออก</button></> : <p>ดึงจากฐานข้อมูล</p>}</div>
+              const branchCode = branch.toUpperCase()
+              return <div className={`pe-branch-report ${report ? 'is-ready' : ''}`} key={branch}>
+                <span className="pe-branch-circle" aria-hidden="true"><WorkspaceIcon name={report ? 'check' : 'clock'} /></span>
+                <div className="pe-branch-mid">
+                  <span className="pe-branch-code">{branchCode}</span>
+                  {report
+                    ? <p className="pe-branch-msg">สาขา {branchCode} ดึงสต็อกสินค้าจาก Promaxx แล้ว</p>
+                    : <p className="pe-branch-wait">รอข้อมูล · ดึงจากฐานข้อมูล</p>}
+                </div>
+                {report && <button type="button" className="pe-branch-remove" disabled={Boolean(engineBusy)} title="นำไฟล์ออก" aria-label={`นำรายงาน ${branchCode} ออก`} onClick={() => { setEngineReports(previous => { const next = { ...previous }; delete next[branch]; return next }); setEngineChecks(null); invalidateEngineResults() }}><WorkspaceIcon name="close" /></button>}
+              </div>
             })}</div>
           </section>
 
