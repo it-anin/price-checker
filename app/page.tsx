@@ -819,8 +819,6 @@ export default function Home() {
     if (engineBusyRef.current) return
     if (!grabAdminUser) {
       setPendingAuthOpen(true); setGrabAdminError('')
-      window.alert('ต้องเข้าสู่ระบบก่อนดึงจากฐานข้อมูล\n\nใช้บัญชีเดียวกับ GRAB CSV MANAGER ฟอร์มเข้าสู่ระบบอยู่ที่การ์ด PENDING ด้านล่าง')
-      setTimeout(() => document.getElementById('pending-login')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100)
       return
     }
     engineBusyRef.current = true
@@ -1037,6 +1035,7 @@ export default function Home() {
     try {
       const { error } = await supabase.auth.signInWithPassword({ email: grabAdminEmail.trim(), password: grabAdminPassword })
       if (error) throw new Error('เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจอีเมลและรหัสผ่านของบัญชีที่มีสิทธิ์บันทึก')
+      setPendingAuthOpen(false)
       logEngine('เข้าสู่ระบบสำหรับจัดการ Template และ PENDING แล้ว')
     } catch (error) { setGrabAdminError(engineMessage(error)) }
     finally { setGrabAdminPassword(''); engineBusyRef.current = false; setEngineBusy('') }
@@ -2680,7 +2679,13 @@ async function confirmUpdatePrices() {
           <button className={engineOpen ? 'is-active' : ''} ref={engineNavRef} title="PROCESS ENGINE" aria-label="PROCESS ENGINE" aria-pressed={engineOpen} onClick={openProcessEngine}><WorkspaceIcon name="nav-engine" /><span className="pc-nav-label">PROCESS ENGINE</span></button>
           <button className={!engineOpen && toolsOpen ? 'is-active' : ''} title="เครื่องมือทั้งหมด" aria-label="เครื่องมือทั้งหมด" aria-expanded={!engineOpen && toolsOpen} aria-controls="workflow-tools" onClick={() => { setEngineOpen(false); setToolsOpen(value => !value) }}><WorkspaceIcon name="nav-tools" /><span className="pc-nav-label">เครื่องมือทั้งหมด</span></button>
         </nav>
-        <div className="pc-rail-bottom"><span className="pc-rail-divider" /><span className="pc-workspace-avatar" title="ANIN Workspace">AN</span></div>
+        <div className="pc-rail-bottom">
+          <span className="pc-rail-divider" />
+          <button type="button" className={`pc-workspace-avatar${grabAdminUser ? ' is-signed-in' : ''}`} aria-haspopup="dialog" aria-expanded={pendingAuthOpen} title={grabAdminUser ? `เข้าสู่ระบบแล้ว: ${grabAdminUser}` : 'เข้าสู่ระบบ'} aria-label={grabAdminUser ? `บัญชีที่เข้าสู่ระบบ: ${grabAdminUser}` : 'เข้าสู่ระบบ'} onClick={() => { setPendingAuthOpen(true); setGrabAdminError('') }}>
+            <span className="pc-avatar-badge" aria-hidden="true">{grabAdminUser ? grabAdminUser.slice(0, 2).toUpperCase() : 'AN'}{grabAdminUser && <i className="pc-avatar-dot" />}</span>
+            <span className="pc-avatar-info"><strong>{grabAdminUser ? 'เข้าสู่ระบบแล้ว' : 'เข้าสู่ระบบ'}</strong><small>{grabAdminUser ?? 'ANIN Workspace'}</small></span>
+          </button>
+        </div>
       </aside>
 
       <main className="pc-workspace" id="product-workspace">
@@ -2738,19 +2743,13 @@ async function confirmUpdatePrices() {
 
           <section className="pe-card pn-card" aria-labelledby="pending-heading" aria-busy={pendingLoading || engineBusy === 'pending' || engineBusy === 'pending-auto' || engineBusy === 'pending-export'}>
             <div className="pe-card-heading">
-              <div><span className="pc-eyebrow">02 / PENDING APPROVAL</span><h2 id="pending-heading">PENDING SKU UPDATE <span className="pc-count">{pendingSnapshot ? pendingEntries.length : '—'} SKUs</span></h2><p>ระงับขายแยกสาขา ทั้งรายการราคาไม่ตรงที่เพิ่มอัตโนมัติ และรายการที่เพิ่มเองเพื่อรออนุมัติ</p><p>ไฟล์ R05.105 อัปเดตล่าสุด: {formatR05105Time(stats.newPromaxxUpdatedAt) ?? (stats.newPromaxxUpdatedAt === undefined ? '…' : 'ยังไม่มีข้อมูลเวลา')}</p></div>
+              <div><span className="pc-eyebrow">02 / PENDING APPROVAL</span><h2 id="pending-heading">PENDING SKU UPDATE <span className="pc-count">{pendingSnapshot ? pendingEntries.length : '—'} SKUs</span></h2><p>เลือก SKU ที่ต้องการหยุดขายในระบบ</p></div>
               <div className="pn-heading-actions">
                 <button className="pc-button pc-button-primary" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-price-review'} onClick={() => void reviewPendingPromaxxExport(pendingTab, pendingViewFilter)}><WorkspaceIcon name="download" />{pendingPriceExportLabel}</button>
                 <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} aria-busy={engineBusy === 'pending-export'} onClick={() => void exportPendingGmMmeXlsx(pendingTab, undefined, pendingViewFilter)}><WorkspaceIcon name="download" />{engineBusy === 'pending-export' ? 'กำลัง Export...' : pendingCloudExportLabel}</button>
-                <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />โหลดรายการใหม่</button>{!grabAdminUser && <button className="pc-button" disabled={Boolean(engineBusy)} aria-expanded={pendingAuthOpen} aria-controls="pending-login" onClick={() => { setPendingAuthOpen(value => !value); setGrabAdminError('') }}>เข้าสู่ระบบเพื่อจัดการ PENDING</button>}
+                <button className="pc-button" disabled={Boolean(engineBusy) || pendingLoading} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />โหลดรายการใหม่</button>
               </div>
             </div>
-            {grabAdminUser && <div className="pe-admin-session"><span>เข้าสู่ระบบแล้ว: {grabAdminUser} · จัดการ PENDING ได้</span><button className="pc-text-button" disabled={Boolean(engineBusy)} onClick={() => void signOutGrabManager()}>ออกจากระบบ</button></div>}
-            {pendingAuthOpen && !grabAdminUser && <form id="pending-login" className="pe-admin-login" onSubmit={signInGrabManager}>
-              <h3>เข้าสู่ระบบเพื่อจัดการ PENDING</h3><p>ใช้บัญชีเดียวกับ GRAB CSV MANAGER ผู้ใช้ที่ยังไม่ล็อกอินดูรายการและเทียบราคาได้</p>
-              <div><label htmlFor="pending-admin-email">อีเมล<input id="pending-admin-email" type="email" required autoComplete="username" disabled={Boolean(engineBusy)} value={grabAdminEmail} onChange={event => setGrabAdminEmail(event.target.value)} /></label><label htmlFor="pending-admin-password">รหัสผ่านบัญชี<input id="pending-admin-password" type="password" required autoComplete="current-password" disabled={Boolean(engineBusy)} value={grabAdminPassword} onChange={event => setGrabAdminPassword(event.target.value)} /></label><button className="pc-button pc-button-primary" disabled={Boolean(engineBusy)} type="submit">เข้าสู่ระบบ</button></div>
-              {grabAdminError && <p className="pe-error" role="alert">{grabAdminError}</p>}
-            </form>}
             {pendingError && <p className="pe-error" role="alert">{pendingError} · ปิดการแก้ไขเพื่อป้องกันเขียนทับข้อมูลเดิม กรุณาโหลดรายการใหม่</p>}
             {pendingSaveError && <p className="pe-error" role="alert">{pendingSaveError}</p>}
             <p className="pc-pending-note">Export เฉพาะสาขาและปุ่มที่เลือกอยู่ · ปุ่ม GRAB ≠ PROMAXX ใช้ราคา PROMAXX ส่วนปุ่มอื่นใช้ราคา R05.105 หรือเลือก DB / Cloud เพื่อส่งออกราคาบน Cloud</p>
@@ -3044,6 +3043,31 @@ async function confirmUpdatePrices() {
         </div>
       </StudioModal>
       })()}
+
+      {pendingAuthOpen && <StudioModal label={grabAdminUser ? 'บัญชีที่เข้าสู่ระบบ' : 'เข้าสู่ระบบ'} width={440} onClose={() => { setPendingAuthOpen(false); setGrabAdminError('') }}>
+        <div className="pc-modal-panel" aria-busy={engineBusy === 'auth'}>
+          <header className="pc-modal-header"><div><h2><WorkspaceIcon name="settings" />{grabAdminUser ? 'บัญชีที่เข้าสู่ระบบ' : 'เข้าสู่ระบบ'}</h2><span>{grabAdminUser ? 'จัดการ PENDING, ดึงสต็อกจากฐานข้อมูล และ GRAB CSV MANAGER ได้' : 'ใช้บัญชีเดียวกับ GRAB CSV MANAGER และ PROCESS ENGINE'}</span></div><button className="pc-modal-close" aria-label="ปิด" onClick={() => { setPendingAuthOpen(false); setGrabAdminError('') }}><WorkspaceIcon name="close" /></button></header>
+          <div className="pc-modal-body">
+            {grabAdminUser ? <>
+              <div className="pc-account-session">
+                <span className="pc-account-badge" aria-hidden="true">{grabAdminUser.slice(0, 2).toUpperCase()}</span>
+                <div className="pc-account-copy"><strong>เข้าสู่ระบบแล้ว</strong><p>{grabAdminUser}</p></div>
+              </div>
+              {grabAdminError && <p className="pe-error" role="alert">{grabAdminError}</p>}
+            </> : <form id="workspace-account-login" className="pc-account-form" onSubmit={signInGrabManager}>
+              <label htmlFor="pending-admin-email">อีเมล<input id="pending-admin-email" type="email" required autoComplete="username" disabled={Boolean(engineBusy)} value={grabAdminEmail} onChange={event => setGrabAdminEmail(event.target.value)} /></label>
+              <label htmlFor="pending-admin-password">รหัสผ่านบัญชี<input id="pending-admin-password" type="password" required autoComplete="current-password" disabled={Boolean(engineBusy)} value={grabAdminPassword} onChange={event => setGrabAdminPassword(event.target.value)} /></label>
+              {grabAdminError && <p className="pe-error" role="alert">{grabAdminError}</p>}
+            </form>}
+          </div>
+          <footer className="pc-modal-footer">
+            <button type="button" className="pc-button" onClick={() => { setPendingAuthOpen(false); setGrabAdminError('') }}>ปิด</button>
+            {grabAdminUser
+              ? <button type="button" className="pc-button pc-modal-danger" disabled={Boolean(engineBusy)} onClick={() => void signOutGrabManager()}>{engineBusy === 'auth' ? 'กำลังออก...' : 'ออกจากระบบ'}</button>
+              : <button type="submit" form="workspace-account-login" className="pc-button pc-button-primary" disabled={Boolean(engineBusy)}>{engineBusy === 'auth' ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}</button>}
+          </footer>
+        </div>
+      </StudioModal>}
 
       {pendingProduct && <StudioModal label="สถานะ Pending แยกสาขา" width={440} onClose={() => setPendingProduct(null)}>
         <div className="pc-modal-panel">
