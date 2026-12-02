@@ -625,10 +625,10 @@ export default function Home() {
   }
 
   function pendingFilterLabel(filter: PendingViewFilter) {
-    return filter === 'formula' ? 'GRAB ≠ R05.105'
-      : filter === 'promaxx' ? 'GRAB ≠ PROMAXX'
-      : filter === 'manual' ? 'เพิ่มเอง'
-      : 'ทั้งหมด (PENDING)'
+    return filter === 'formula' ? 'ราคาไม่ตรงกับสูตรขาย (R05.105)'
+      : filter === 'promaxx' ? 'ราคาไม่ตรงกับราคา PROMAXX (R05.103)'
+      : filter === 'manual' ? 'สินค้าที่กำหนดเอง'
+      : 'ปรับราคาทั้งหมด'
   }
 
   function matchesPendingPriceFilter(product: Product | undefined, branch: EngineBranch, filter: 'formula' | 'promaxx') {
@@ -2649,18 +2649,18 @@ async function confirmUpdatePrices() {
     productPendingSets &&
     ENGINE_BRANCHES.some(branch => pendingBranchFilters[branch] !== 'all' || pendingRunPreviewSets[branch].size !== productPendingSets[branch].size)
   )
-  const pendingFilterButtons: Array<{ key: PendingViewFilter; label: string; count: number }> = [
-    { key: 'all', label: 'ทั้งหมด (PENDING)', count: pendingRows.length },
-    { key: 'formula', label: 'GRAB ≠ R05.105', count: pendingFormulaMismatchCount },
-    { key: 'promaxx', label: 'GRAB ≠ PROMAXX', count: pendingMismatchCount },
-    { key: 'manual', label: 'เพิ่มเอง', count: pendingManualCount },
+  const pendingFilterButtons: Array<{ key: PendingViewFilter; label: string; detail: string; count: number; warn?: boolean }> = [
+    { key: 'all', label: 'ปรับราคาทั้งหมด', detail: `รายการ PENDING ทั้งหมดของสาขา ${pendingActiveBranch}`, count: pendingRows.length },
+    { key: 'formula', label: 'ราคาไม่ตรงกับสูตรขาย (R05.105)', detail: 'พักขายอัตโนมัติตามเกณฑ์สูตร R05.105', count: pendingFormulaMismatchCount, warn: pendingFormulaMismatchCount > 0 },
+    { key: 'promaxx', label: 'ราคาไม่ตรงกับราคา PROMAXX (R05.103)', detail: 'อ้างอิงราคาขาย PROMAXX · ไม่พักขายอัตโนมัติ', count: pendingMismatchCount },
+    { key: 'manual', label: 'สินค้าที่กำหนดเอง', detail: 'รายการที่เพิ่มเข้า PENDING เอง', count: pendingManualCount },
   ]
   const pendingPriceExportLabel = pendingViewFilter === 'promaxx'
     ? `Export ปรับราคา GRAB ตาม PROMAXX · ${pendingActiveBranch}`
     : pendingViewFilter === 'formula'
       ? `Export ปรับราคา GRAB ตาม R05.105 · ${pendingActiveBranch}`
       : pendingViewFilter === 'manual'
-        ? `Export ปรับราคา GRAB (เพิ่มเอง · R05.105) · ${pendingActiveBranch}`
+        ? `Export ปรับราคา GRAB (สินค้าที่กำหนดเอง · R05.105) · ${pendingActiveBranch}`
         : `Export ปรับราคา GRAB (R05.105) · ${pendingActiveBranch}`
   const pendingCloudExportLabel = pendingViewFilter === 'all'
     ? `Export GM MME · DB / Cloud · ${pendingActiveBranch}`
@@ -2752,7 +2752,7 @@ async function confirmUpdatePrices() {
             </div>
             {pendingError && <p className="pe-error" role="alert">{pendingError} · ปิดการแก้ไขเพื่อป้องกันเขียนทับข้อมูลเดิม กรุณาโหลดรายการใหม่</p>}
             {pendingSaveError && <p className="pe-error" role="alert">{pendingSaveError}</p>}
-            <p className="pc-pending-note">Export เฉพาะสาขาและปุ่มที่เลือกอยู่ · ปุ่ม GRAB ≠ PROMAXX ใช้ราคา PROMAXX ส่วนปุ่มอื่นใช้ราคา R05.105 หรือเลือก DB / Cloud เพื่อส่งออกราคาบน Cloud</p>
+            <p className="pc-pending-note">Export เฉพาะสาขาและกลุ่มที่เลือกอยู่ · กลุ่มราคาไม่ตรงกับราคา PROMAXX (R05.103) ใช้ราคา PROMAXX ส่วนกลุ่มอื่นใช้ราคา R05.105 หรือเลือก DB / Cloud เพื่อส่งออกราคาบน Cloud</p>
             {pendingActionNotice && <p className="pc-pending-note" role="status">{pendingActionNotice}</p>}
             {pendingExportNotice && <p className={pendingExportNotice.error ? 'pe-error' : 'pc-pending-note'} role={pendingExportNotice.error ? 'alert' : 'status'}>{pendingExportNotice.message}</p>}
             <p className="pn-source-status">{engineBusy === 'pending-auto' ? 'กำลังตรวจราคา GRAB / Promaxx...' : pendingAutoStatus.loaded ? `ตรวจราคาล่าสุด ${pendingAutoStatus.checkedAt}` : 'ยังไม่ได้ตรวจราคา'}</p>
@@ -2763,7 +2763,6 @@ async function confirmUpdatePrices() {
               <label className="pn-input-label" htmlFor="pending-sku-input">SKU ที่ต้องการเพิ่ม<span>ขึ้นบรรทัดใหม่ หรือคั่นด้วย , ; | และ Tab · Enter เพิ่ม · Shift+Enter ขึ้นบรรทัดใหม่</span></label>
               <div className="pn-add-input"><textarea id="pending-sku-input" rows={3} disabled={!pendingCanEdit} placeholder={grabAdminUser ? 'กรอกหรือวาง SKU หลายรายการ...' : 'เข้าสู่ระบบเพื่อเพิ่มรายการ PENDING'} value={pendingInput} onChange={event => setPendingInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); addPendingSkus() } }} /><button className="pc-button pc-button-primary" disabled={!pendingCanEdit || !pendingInput.trim()} onClick={addPendingSkus}>{engineBusy === 'pending' ? 'กำลังบันทึก...' : '+ ADD'}</button></div>
             </div>
-            <p className="pn-price-note">ราคา GRAB ใช้ข้อมูลที่นำเข้าจากแต่ละสาขา · PROMAXX เป็นราคาขายอ้างอิงที่แสดงอย่างเดียว · DB / Cloud เป็นราคาสำหรับตรวจสอบบน Cloud · สูตร R05.105 เป็นเกณฑ์พักขาย: GRAB ที่ไม่ตรงกับสูตรจะเข้า PENDING และพักขายสาขานั้น</p>
             {pendingDbPrices.error && <p className="pe-error" role="alert">{pendingDbPrices.error}</p>}
             <div className="pn-tabs" role="tablist" aria-label="สาขาของ PENDING">{ENGINE_BRANCHES.map((branch, index) => {
               const totalCount = pendingCounts[index]
@@ -2779,22 +2778,28 @@ async function confirmUpdatePrices() {
                     type="button"
                     disabled={Boolean(engineBusy)}
                     aria-pressed={pendingViewFilter === item.key}
-                    className={`pn-filter-btn${pendingViewFilter === item.key ? ' is-active' : ''}`}
+                    className={`pn-filter-btn${pendingViewFilter === item.key ? ' is-active' : ''}${item.warn ? ' is-warn' : ''}`}
                     onClick={() => selectPendingFilter(item.key)}
                   >
-                    {item.label} <span>({item.count})</span>
+                    <span className="pn-filter-top">
+                      <strong>{item.label}</strong>
+                      <span className="pn-filter-count">{item.count.toLocaleString('th-TH')}</span>
+                    </span>
+                    <small className="pn-filter-detail">{item.detail}</small>
                   </button>
                 ))}
               </div>
-              <h3 className="pn-manual-heading">PENDING · {pendingActiveBranch} · {pendingFilterLabel(pendingViewFilter)} <span className="pc-count">{filteredPendingRows.length} SKUs</span></h3>
-              <p className="pn-legend">ปุ่มกลุ่มและช่องติ๊กด้านซ้ายใช้เลือกรายการที่จะระงับขายเมื่อกด RUN (จำแยกแต่ละสาขา) · Export ใช้ตามปุ่มกลุ่มที่เลือก · กดนำออกจาก PENDING เพื่อปิดรายการถาวร</p>
-              {pendingMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับ PROMAXX {pendingMismatchCount} SKU (อ้างอิงเท่านั้น ไม่พักขาย)</p>}
-              {pendingFormulaMismatchCount > 0 && <p className="pn-mismatch-note" role="status">≠ {pendingTab.toUpperCase()}: ราคา GRAB ไม่ตรงกับสูตร R05.105 {pendingFormulaMismatchCount} SKU (พักขายตามเกณฑ์นี้)</p>}
-              <div className="pn-run-selection">
-                <span>เลือกสำหรับ RUN ({pendingActiveBranch}): <strong>{selectedVisiblePendingCount} / {filteredPendingRows.length} SKU</strong>{pendingViewFilter !== 'all' && ` (จาก PENDING ทั้งหมด ${pendingRows.length} SKU)`}</span>
-                <div className="pn-run-selection-actions">
-                  <button type="button" className="pc-text-button" disabled={Boolean(engineBusy) || pendingLoading || !filteredPendingRows.length || allVisiblePendingSelected} onClick={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, true)}>เลือกทั้งหมดในตาราง</button>
-                  <button type="button" className="pc-text-button" disabled={Boolean(engineBusy) || pendingLoading || !selectedVisiblePendingCount} onClick={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, false)}>ยกเลิกทั้งหมดในตาราง</button>
+              <div className="pn-table-toolbar">
+                <div className="pn-table-toolbar-title">
+                  <h3 className="pn-manual-heading">PENDING · {pendingActiveBranch} · {pendingFilterLabel(pendingViewFilter)} <span className="pc-count">{filteredPendingRows.length} SKUs</span></h3>
+                  <p className="pn-legend">ติ๊กเลือกรายการที่จะระงับขายตอน RUN (จำแยกแต่ละสาขา) · Export ใช้ตามกลุ่มที่เลือก</p>
+                </div>
+                <div className="pn-run-selection">
+                  <span>เลือกสำหรับ RUN ({pendingActiveBranch}): <strong>{selectedVisiblePendingCount} / {filteredPendingRows.length} SKU</strong>{pendingViewFilter !== 'all' && ` (จากทั้งหมด ${pendingRows.length} SKU)`}</span>
+                  <div className="pn-run-selection-actions">
+                    <button type="button" className="pc-text-button" disabled={Boolean(engineBusy) || pendingLoading || !filteredPendingRows.length || allVisiblePendingSelected} onClick={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, true)}>เลือกทั้งหมดในตาราง</button>
+                    <button type="button" className="pc-text-button" disabled={Boolean(engineBusy) || pendingLoading || !selectedVisiblePendingCount} onClick={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, false)}>ยกเลิกทั้งหมดในตาราง</button>
+                  </div>
                 </div>
               </div>
               <div className="pn-table-scroll"><table className="pn-table pn-table-selectable" aria-label={`รายการ PENDING ${pendingActiveBranch}`}><thead><tr><th className="pn-col-check"><input type="checkbox" ref={el => { if (el) el.indeterminate = someVisiblePendingSelected }} checked={allVisiblePendingSelected} disabled={Boolean(engineBusy) || pendingLoading || !filteredPendingRows.length} aria-label={`เลือกทั้งหมดในตาราง ${pendingActiveBranch} สำหรับ RUN`} onChange={() => setPendingRunVisibleSelection(pendingTab, visiblePendingSkus, !allVisiblePendingSelected)} /></th><th>SKU</th><th>ชื่อสินค้า</th><th>ราคา DB / Cloud</th><th>GRAB {pendingActiveBranch}</th><th>PROMAXX</th><th>สูตร R05.105</th><th>สาเหตุ</th><th>จัดการ</th></tr></thead><tbody>

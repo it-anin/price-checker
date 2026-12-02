@@ -359,7 +359,7 @@ test('empty filtered group produces no file and reports the filter notice', asyn
   const h = harness(entries, products)
   await h.run('src', undefined, 'promaxx')
   assert.equal(h.state.files.length, 0)
-  assert.match(h.state.notice.message, /GRAB ≠ PROMAXX/)
+  assert.match(h.state.notice.message, /ราคาไม่ตรงกับราคา PROMAXX \(R05\.103\)/)
   await h.preview('src', 'manual')
   assert.equal(h.state.review.rows.length, 0)
   assert.equal(h.state.files.length, 0)
