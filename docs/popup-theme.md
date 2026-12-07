@@ -1,6 +1,6 @@
 # Studio popup theme
 
-The live app uses the workspace's cream, brown and orange tokens for every popup. Success and error states retain muted green and red. Shared `StudioModal` markup and `.pc-modal` styles cover GRAB price review, price calculation, Excel import, product creation/editing and image tools, GM MME comparison, missing branch products, Product Master comparison, and Promaxx comparison.
+The live app uses the workspace's cream, brown and orange tokens for every popup. Success and error states retain muted green and red. Shared `StudioModal` markup and `.pc-modal` styles cover GRAB price review, GRAB Menu duplicate check, price calculation, Excel import, product creation/editing and image tools, GM MME comparison, missing branch products, Product Master comparison, and Promaxx comparison.
 
 Each centered popup uses a native modal dialog with a shared outline heading icon, close control, footer, font and table styles. Content scrolls inside the popup; wide tables scroll horizontally. Toolbars wrap on small screens, and product forms become one column. Escape runs the same close handler as the close button, preserving each screen's existing reset behavior. Focus remains inside the active dialog and returns to its opener after closing.
 

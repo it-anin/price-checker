@@ -11,6 +11,7 @@ import { agentOnline, requestStatusText } from '../lib/stock-live'
 import { saveGrabTemplate } from '../lib/grab-template-source'
 import { GRAB_CHANGE_LABELS, grabChangesCsv, grabCsvWithBom, type SavedGrabReview } from '../lib/grab-template-review'
 import { buildPendingPriceChecks, comparePendingPrices, filterPendingBranchEntries, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, selectPendingRunSkuSets, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot, type PendingViewFilter } from '../lib/pending-sku'
+import { GRAB_DUPLICATE_BRANCHES, analyzeGrabMenuDuplicates, filterGrabMenuDuplicateGroups, type GrabMenuDuplicateBranch, type GrabMenuDuplicateFilter, type GrabMenuDuplicateReport } from '../lib/grab-menu-duplicates'
 
 interface Product {
   [key: string]: any
@@ -36,6 +37,7 @@ type EngineEntryState = { id: number; status: 'idle' | 'loading' | 'error'; pend
 type PendingPromaxxRow = { sku: string; product: Product | null; grab: number | null; newPrice: number | null; ready: boolean; reason: string }
 type PendingPromaxxReview = { branch: EngineBranch; filter: PendingViewFilter; rows: PendingPromaxxRow[]; loading: boolean; error: string }
 type WorkspaceTool = { name: string; detail: string; action: () => void; disabled?: boolean; busy?: boolean }
+type GrabDuplicateBranchState = { report: GrabMenuDuplicateReport | null; error: string; loading: boolean }
 
 function WorkspaceIcon({ name, className = '' }: { name: string; className?: string }) {
   const paths: Record<string, React.ReactNode> = {
@@ -50,6 +52,7 @@ function WorkspaceIcon({ name, className = '' }: { name: string; className?: str
     tag: <><path d="M3 3h8l10 10-8 8L3 11Z" /><circle cx="7.5" cy="7.5" r="1" /></>,
     search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></>,
     branch: <><path d="M6 5v10a4 4 0 0 0 4 4h6M6 8h8a4 4 0 0 0 4-4" /><circle cx="6" cy="4" r="2" /><circle cx="18" cy="3" r="2" /><circle cx="18" cy="19" r="2" /></>,
+    copy: <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
     upload: <><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5" /></>,
     download: <><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4" /></>,
     check: <path d="m5 12 4 4 10-10" />,
@@ -177,6 +180,17 @@ export default function Home() {
   const [mmeCheckMmeFile, setMmeCheckMmeFile] = useState<File | null>(null)
   const [mmeChecking, setMmeChecking] = useState(false)
   const [mmeActiveTab, setMmeActiveTab] = useState<'src'|'kkl'|'sss'|'compare'>('src')
+  const [showGrabDuplicateModal, setShowGrabDuplicateModal] = useState(false)
+  const [grabDuplicateTab, setGrabDuplicateTab] = useState<GrabMenuDuplicateBranch>('src')
+  const [grabDuplicateFilter, setGrabDuplicateFilter] = useState<GrabMenuDuplicateFilter>('all')
+  const [grabDuplicateSearch, setGrabDuplicateSearch] = useState('')
+  const [grabDuplicateLimit, setGrabDuplicateLimit] = useState(50)
+  const [grabDuplicateBranches, setGrabDuplicateBranches] = useState<Record<GrabMenuDuplicateBranch, GrabDuplicateBranchState>>({
+    src: { report: null, error: '', loading: false },
+    kkl: { report: null, error: '', loading: false },
+    sss: { report: null, error: '', loading: false },
+  })
+  const grabDuplicateRequestRef = useRef<Record<GrabMenuDuplicateBranch, number>>({ src: 0, kkl: 0, sss: 0 })
   const [showPromaxxModal, setShowPromaxxModal] = useState(false)
   const [promaxxResults, setPromaxxResults] = useState<any[]>([])
   const [promaxxChecking, setPromaxxChecking] = useState(false)
@@ -2584,6 +2598,84 @@ async function confirmUpdatePrices() {
     setTimeout(() => loadMissingBranch('src'), 0)
   }
 
+  function openGrabDuplicateModal() {
+    const hasLoaded = GRAB_DUPLICATE_BRANCHES.some(branch => grabDuplicateBranches[branch].report || grabDuplicateBranches[branch].error)
+    if (!hasLoaded) setGrabDuplicateTab(inspectionBranch)
+    setGrabDuplicateLimit(50)
+    setShowGrabDuplicateModal(true)
+  }
+
+  function selectGrabDuplicateTab(branch: GrabMenuDuplicateBranch) {
+    setGrabDuplicateTab(branch)
+    setGrabDuplicateFilter('all')
+    setGrabDuplicateSearch('')
+    setGrabDuplicateLimit(50)
+  }
+
+  async function handleGrabDuplicateUpload(file: File, branch: GrabMenuDuplicateBranch) {
+    const requestId = ++grabDuplicateRequestRef.current[branch]
+    setGrabDuplicateTab(branch)
+    setGrabDuplicateFilter('all')
+    setGrabDuplicateSearch('')
+    setGrabDuplicateLimit(50)
+    setGrabDuplicateBranches(previous => ({
+      ...previous,
+      [branch]: { report: previous[branch].report, error: '', loading: true },
+    }))
+    try {
+      const buffer = await file.arrayBuffer()
+      const report = analyzeGrabMenuDuplicates(file.name, buffer, parsePriceRobust)
+      if (grabDuplicateRequestRef.current[branch] !== requestId) return
+      setGrabDuplicateBranches(previous => ({
+        ...previous,
+        [branch]: { report, error: '', loading: false },
+      }))
+      setStatus(
+        report.duplicateGroupCount > 0
+          ? `ตรวจสินค้าซ้ำ GRAB ${branch.toUpperCase()}: พบ ${report.duplicateGroupCount.toLocaleString('th-TH')} กลุ่มซ้ำ (${report.duplicateRowCount.toLocaleString('th-TH')} แถว) จาก ${report.totalRows.toLocaleString('th-TH')} แถว`
+          : `ตรวจสินค้าซ้ำ GRAB ${branch.toUpperCase()}: ไม่พบสินค้าซ้ำ (${report.totalRows.toLocaleString('th-TH')} แถว)`,
+      )
+    } catch (error) {
+      if (grabDuplicateRequestRef.current[branch] !== requestId) return
+      const message = error instanceof Error ? error.message : 'อ่านไฟล์ GRAB Menu ไม่สำเร็จ'
+      setGrabDuplicateBranches(previous => ({
+        ...previous,
+        [branch]: { report: null, error: message, loading: false },
+      }))
+      setStatus(`ตรวจสินค้าซ้ำ GRAB ${branch.toUpperCase()}: ${message}`)
+    }
+  }
+
+  function clearGrabDuplicateBranch(branch: GrabMenuDuplicateBranch) {
+    grabDuplicateRequestRef.current[branch] += 1
+    setGrabDuplicateBranches(previous => ({
+      ...previous,
+      [branch]: { report: null, error: '', loading: false },
+    }))
+    if (grabDuplicateTab === branch) {
+      setGrabDuplicateFilter('all')
+      setGrabDuplicateSearch('')
+      setGrabDuplicateLimit(50)
+    }
+  }
+
+  function clearAllGrabDuplicates() {
+    for (const branch of GRAB_DUPLICATE_BRANCHES) grabDuplicateRequestRef.current[branch] += 1
+    setGrabDuplicateBranches({
+      src: { report: null, error: '', loading: false },
+      kkl: { report: null, error: '', loading: false },
+      sss: { report: null, error: '', loading: false },
+    })
+    setGrabDuplicateFilter('all')
+    setGrabDuplicateSearch('')
+    setGrabDuplicateLimit(50)
+  }
+
+  const grabDuplicateTotalGroups = GRAB_DUPLICATE_BRANCHES.reduce(
+    (sum, branch) => sum + (grabDuplicateBranches[branch].report?.duplicateGroupCount ?? 0),
+    0,
+  )
+
   function openAddProduct() {
     setIsAdding(true)
     setEditProduct({ 'ประเภทสินค้า': '', '*ชื่อสินค้า (NAME)': '', '*เลขที่ใบอนุญาตโฆษณา': '', '*ราคาสินค้า': '', 'รหัสสินค้า (SKU NUMBER)': '', '*รูปภาพสินค้า': '', 'หมวดหมู่สินค้า (CATEGORIES)': '' })
@@ -2911,6 +3003,9 @@ async function confirmUpdatePrices() {
           <input type="file" accept=".csv" id="mmeCheckGrabInputSrc" onChange={e => { if (e.target.files?.[0]) { setMmeCheckGrabFileSrc(e.target.files[0]); e.target.value = '' } }} />
           <input type="file" accept=".csv" id="mmeCheckGrabInputKkl" onChange={e => { if (e.target.files?.[0]) { setMmeCheckGrabFileKkl(e.target.files[0]); e.target.value = '' } }} />
           <input type="file" accept=".csv" id="mmeCheckGrabInputSss" onChange={e => { if (e.target.files?.[0]) { setMmeCheckGrabFileSss(e.target.files[0]); e.target.value = '' } }} />
+          <input type="file" accept=".csv" id="grabDupInputSrc" onChange={e => { if (e.target.files?.[0]) { void handleGrabDuplicateUpload(e.target.files[0], 'src'); e.target.value = '' } }} />
+          <input type="file" accept=".csv" id="grabDupInputKkl" onChange={e => { if (e.target.files?.[0]) { void handleGrabDuplicateUpload(e.target.files[0], 'kkl'); e.target.value = '' } }} />
+          <input type="file" accept=".csv" id="grabDupInputSss" onChange={e => { if (e.target.files?.[0]) { void handleGrabDuplicateUpload(e.target.files[0], 'sss'); e.target.value = '' } }} />
           <input type="file" accept=".xlsx,.xls" id="mmeCheckMmeInput" onChange={e => { if (e.target.files?.[0]) { setMmeCheckMmeFile(e.target.files[0]); e.target.value = '' } }} />
           <input type="file" accept=".xlsx,.xls,.csv" id="masterInput" onChange={e => { if (e.target.files?.[0]) { handleMasterUpload(e.target.files[0]); e.target.value = '' } }} />
         </div>
@@ -2973,7 +3068,7 @@ async function confirmUpdatePrices() {
 
         {!catalogOpen && <div className="pc-inspection-grid" hidden={engineOpen || toolsOpen}>
           <section className="pc-list-column" aria-label="รายการสินค้า">
-            <div className="pc-search-toolbar"><label className="pc-search"><WorkspaceIcon name="search" /><input ref={searchInputRef} type="search" aria-label="ค้นหาสินค้า" placeholder="ค้นหาชื่อสินค้า หรือรหัส SKU..." value={search} disabled={savingPrice} onChange={event => { setSearch(event.target.value); setPageNumber(1); resetPriceReview() }} /><kbd>⌘ K</kbd></label><button className={`pc-button ${filtersOpen ? 'is-selected' : ''}`} aria-expanded={filtersOpen} aria-controls="product-filters" onClick={() => setFiltersOpen(value => !value)}><WorkspaceIcon name="filter" />ตัวกรอง{(branchFilter !== 'all' || selectedSheet !== 'all') && <span className="pc-count">{Number(branchFilter !== 'all') + Number(selectedSheet !== 'all')}</span>}</button><button className="pc-icon-button pc-refresh" title="รีเฟรชสินค้า" aria-label="รีเฟรชสินค้า" disabled={loading || savingPrice} onClick={() => search.trim().length >= 3 ? searchProducts(search.trim()) : loadProducts(selectedSheet)}><WorkspaceIcon name="refresh" /></button></div>
+            <div className="pc-search-toolbar"><label className="pc-search"><WorkspaceIcon name="search" /><input ref={searchInputRef} type="search" aria-label="ค้นหาสินค้า" placeholder="ค้นหาชื่อสินค้า หรือรหัส SKU..." value={search} disabled={savingPrice} onChange={event => { setSearch(event.target.value); setPageNumber(1); resetPriceReview() }} /><kbd>⌘ K</kbd></label><button className={`pc-button ${filtersOpen ? 'is-selected' : ''}`} aria-expanded={filtersOpen} aria-controls="product-filters" onClick={() => setFiltersOpen(value => !value)}><WorkspaceIcon name="filter" />ตัวกรอง{(branchFilter !== 'all' || selectedSheet !== 'all') && <span className="pc-count">{Number(branchFilter !== 'all') + Number(selectedSheet !== 'all')}</span>}</button><button type="button" className={`pc-button ${grabDuplicateTotalGroups > 0 ? 'is-selected' : ''}`} aria-haspopup="dialog" onClick={openGrabDuplicateModal}><WorkspaceIcon name="copy" />ตรวจสินค้าซ้ำ GRAB{grabDuplicateTotalGroups > 0 && <span className="pc-count">{grabDuplicateTotalGroups.toLocaleString('th-TH')}</span>}</button><button className="pc-icon-button pc-refresh" title="รีเฟรชสินค้า" aria-label="รีเฟรชสินค้า" disabled={loading || savingPrice} onClick={() => search.trim().length >= 3 ? searchProducts(search.trim()) : loadProducts(selectedSheet)}><WorkspaceIcon name="refresh" /></button></div>
 
             {filtersOpen && <div className="pc-filters" id="product-filters"><label>หมวดหมู่<select aria-label="กรองหมวดหมู่" value={selectedSheet} disabled={savingPrice} onChange={event => { setSelectedSheet(event.target.value); setPageNumber(1); resetPriceReview() }}><option value="all">ทุกหมวดหมู่ ({stats.sheets.length})</option>{stats.sheets.map(sheet => <option key={sheet.name} value={sheet.name}>{sheet.name} ({sheet.count})</option>)}</select></label><label>สินค้าที่มีในสาขา<select aria-label="กรองสาขา" value={branchFilter} disabled={savingPrice} onChange={event => { setBranchFilter(event.target.value as 'all' | BranchKey); setPageNumber(1); resetPriceReview() }}><option value="all">ทุกสาขา</option>{branches.map(branch => <option key={branch} value={branch}>{branchNames[branch]}</option>)}</select></label><button className="pc-text-button" onClick={() => { setSelectedSheet('all'); setBranchFilter('all'); setPriceFilter('all'); setSearch(''); setPageNumber(1); resetPriceReview() }}>ล้างตัวกรอง</button></div>}
 
@@ -4465,6 +4560,306 @@ async function confirmUpdatePrices() {
                 </button>
                 <button onClick={() => setShowPromaxxModal(false)} style={btnStyle}>ปิด</button>
               </div>
+            </div>
+          </StudioModal>
+        )
+      })()}
+
+      {/* GRAB Menu Duplicate Check Modal (Price Checking only, browser-only) */}
+      {showGrabDuplicateModal && (() => {
+        const branchMeta: Array<{ key: GrabMenuDuplicateBranch; label: string; inputId: string }> = [
+          { key: 'src', label: 'SRC', inputId: 'grabDupInputSrc' },
+          { key: 'kkl', label: 'KKL', inputId: 'grabDupInputKkl' },
+          { key: 'sss', label: 'SSS', inputId: 'grabDupInputSss' },
+        ]
+        const activeMeta = branchMeta.find(item => item.key === grabDuplicateTab) ?? branchMeta[0]
+        const activeState = grabDuplicateBranches[grabDuplicateTab]
+        const activeReport = activeState.report
+        const loadedBranchCount = GRAB_DUPLICATE_BRANCHES.filter(branch => Boolean(grabDuplicateBranches[branch].report)).length
+        const hasAnyBranchData = GRAB_DUPLICATE_BRANCHES.some(branch => Boolean(grabDuplicateBranches[branch].report || grabDuplicateBranches[branch].error))
+        const filteredGroups = activeReport ? filterGrabMenuDuplicateGroups(activeReport.groups, grabDuplicateFilter, grabDuplicateSearch) : []
+        const visibleGroups = filteredGroups.slice(0, grabDuplicateLimit)
+        const filterCards: Array<{ key: GrabMenuDuplicateFilter; label: string; detail: string; count: number; warn?: boolean }> = activeReport ? [
+          { key: 'all', label: 'ทั้งหมด', detail: `ซ้ำ ${activeReport.duplicateRowCount.toLocaleString('th-TH')} แถว · จาก ${activeReport.totalRows.toLocaleString('th-TH')} แถว`, count: activeReport.duplicateGroupCount },
+          { key: 'sku', label: 'SKU ซ้ำ (คอลัมน์ I)', detail: 'รหัส SKU เดียวกันหลายแถว', count: activeReport.skuDuplicateGroupCount },
+          { key: 'name', label: 'ชื่อสินค้าซ้ำ (คอลัมน์ B)', detail: 'ชื่อสินค้าเดียวกันหลายแถว', count: activeReport.nameDuplicateGroupCount },
+          { key: 'priceDiff', label: 'ราคาต่างกันในกลุ่มซ้ำ', detail: 'แถวที่ซ้ำมีราคาขายไม่เท่ากัน', count: activeReport.priceDiffGroupCount, warn: activeReport.priceDiffGroupCount > 0 },
+        ] : []
+
+        return (
+          <StudioModal label="ตรวจสอบสินค้าซ้ำ GRAB Menu" width={1060} onClose={() => setShowGrabDuplicateModal(false)}>
+            <div className="pc-modal-panel" aria-busy={activeState.loading}>
+              <header className="pc-modal-header">
+                <div>
+                  <h2><WorkspaceIcon name="copy" />ตรวจสอบสินค้าซ้ำ GRAB Menu</h2>
+                  <span>อัปโหลดไฟล์ GRAB Menu (.csv) แยกสาขา เพื่อตรวจ SKU ซ้ำ (คอลัมน์ I) และชื่อสินค้าซ้ำ (คอลัมน์ B) · ทำงานบนเบราว์เซอร์ ไม่แก้ข้อมูล DB</span>
+                </div>
+                <button type="button" onClick={() => setShowGrabDuplicateModal(false)} className="pc-modal-close" aria-label="ปิดหน้าต่าง"><WorkspaceIcon name="close" /></button>
+              </header>
+
+              <div className="gd-upload-strip" aria-label="อัปโหลดไฟล์ GRAB Menu แยกสาขา">
+                {branchMeta.map(item => {
+                  const state = grabDuplicateBranches[item.key]
+                  const isActive = grabDuplicateTab === item.key
+                  const pillClass = state.loading
+                    ? 'is-empty'
+                    : state.error
+                      ? 'is-error'
+                      : !state.report
+                        ? 'is-empty'
+                        : state.report.duplicateGroupCount > 0
+                          ? 'is-dups'
+                          : 'is-clean'
+                  const pillText = state.loading
+                    ? 'กำลังตรวจ...'
+                    : state.error
+                      ? 'ไฟล์ไม่ถูกต้อง'
+                      : !state.report
+                        ? 'ยังไม่เลือกไฟล์'
+                        : state.report.duplicateGroupCount > 0
+                          ? `ซ้ำ ${state.report.duplicateGroupCount.toLocaleString('th-TH')} กลุ่ม`
+                          : 'ไม่พบซ้ำ'
+                  return (
+                    <div key={item.key} className={`gd-branch-card${isActive ? ' is-active' : ''}${state.error ? ' has-error' : ''}`}>
+                      <div className="gd-branch-top">
+                        <button type="button" className="gd-branch-select" onClick={() => selectGrabDuplicateTab(item.key)}>
+                          <WorkspaceIcon name="branch" />สาขา {item.label}
+                        </button>
+                        <span className={`gd-pill ${pillClass}`}>{pillText}</span>
+                      </div>
+                      <div className="gd-branch-meta">
+                        {state.report ? (
+                          <>
+                            <span className="gd-branch-filename" title={state.report.fileName}>{state.report.fileName}</span>
+                            <span>{state.report.totalRows.toLocaleString('th-TH')} แถว · {state.report.encoding}</span>
+                          </>
+                        ) : state.error ? (
+                          <span style={{ color: 'var(--pc-danger)' }}>ตรวจสอบไฟล์และลองเลือกใหม่</span>
+                        ) : (
+                          <span>เลือกไฟล์ Grab_menu (.csv)</span>
+                        )}
+                      </div>
+                      <div className="gd-branch-actions">
+                        <button type="button" className="pc-button gd-upload-btn" disabled={state.loading} onClick={() => document.getElementById(item.inputId)?.click()}>
+                          <WorkspaceIcon name="upload" />
+                          {state.report || state.error ? 'เปลี่ยนไฟล์' : `เลือกไฟล์ ${item.label}`}
+                        </button>
+                        {(state.report || state.error) && (
+                          <button type="button" className="gd-clear-btn" disabled={state.loading} aria-label={`ล้างไฟล์สาขา ${item.label}`} title={`ล้างไฟล์สาขา ${item.label}`} onClick={() => clearGrabDuplicateBranch(item.key)}>
+                            <WorkspaceIcon name="close" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              <div className="gd-tabs" role="tablist" aria-label="เลือกสาขาที่ต้องการดูผลสินค้าซ้ำ">
+                {branchMeta.map((item, index) => {
+                  const state = grabDuplicateBranches[item.key]
+                  const isActive = grabDuplicateTab === item.key
+                  const countClass = state.error
+                    ? 'is-error'
+                    : state.report
+                      ? (state.report.duplicateGroupCount > 0 ? 'is-dups' : 'is-clean')
+                      : ''
+                  const countLabel = state.error
+                    ? '!'
+                    : state.report
+                      ? state.report.duplicateGroupCount.toLocaleString('th-TH')
+                      : '—'
+                  return (
+                    <button
+                      key={item.key}
+                      id={`grab-dup-tab-${item.key}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      aria-controls="grab-dup-panel"
+                      tabIndex={isActive ? 0 : -1}
+                      className={isActive ? 'is-active' : ''}
+                      onClick={() => selectGrabDuplicateTab(item.key)}
+                      onKeyDown={event => {
+                        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+                          event.preventDefault()
+                          const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? branchMeta.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : branchMeta.length - 1)) % branchMeta.length
+                          const nextBranch = branchMeta[nextIndex].key
+                          selectGrabDuplicateTab(nextBranch)
+                          document.getElementById(`grab-dup-tab-${nextBranch}`)?.focus()
+                        }
+                      }}
+                    >
+                      {item.label}
+                      <span className={`gd-tab-count${countClass ? ` ${countClass}` : ''}`}>{countLabel}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div id="grab-dup-panel" role="tabpanel" aria-labelledby={`grab-dup-tab-${grabDuplicateTab}`} className="pc-modal-body gd-body">
+                {activeState.loading ? (
+                  <div className="gd-state-box" role="status">
+                    <div className="gd-state-icon"><WorkspaceIcon name="clock" /></div>
+                    <h3>กำลังตรวจสอบไฟล์ GRAB Menu สาขา {activeMeta.label}...</h3>
+                    <p>กำลังอ่านรหัส SKU (คอลัมน์ I), ชื่อสินค้า (คอลัมน์ B) และราคา (คอลัมน์ C)</p>
+                  </div>
+                ) : activeState.error ? (
+                  <div className="pe-error" role="alert">
+                    <strong>อ่านไฟล์สาขา {activeMeta.label} ไม่สำเร็จ</strong>
+                    <p>{activeState.error}</p>
+                    <div style={{ marginTop: 12 }}>
+                      <button type="button" className="pc-button" onClick={() => document.getElementById(activeMeta.inputId)?.click()}>
+                        <WorkspaceIcon name="upload" />เลือกไฟล์ GRAB Menu ใหม่
+                      </button>
+                    </div>
+                  </div>
+                ) : !activeReport ? (
+                  <div className="gd-state-box">
+                    <div className="gd-state-icon"><WorkspaceIcon name="upload" /></div>
+                    <h3>ยังไม่ได้เลือกไฟล์ GRAB Menu สาขา {activeMeta.label}</h3>
+                    <p>เลือกไฟล์ CSV ของสาขา {activeMeta.label} (คอลัมน์ B = ชื่อสินค้า, C = ราคา, I = SKU · เริ่มแถว 3) ระบบจะแยกตรวจทั้ง SKU ซ้ำและชื่อสินค้าซ้ำให้ทันที โดยไม่แก้ไขข้อมูลในฐานข้อมูล</p>
+                    <button type="button" className="pc-button pc-button-primary" onClick={() => document.getElementById(activeMeta.inputId)?.click()}>
+                      <WorkspaceIcon name="upload" />เลือกไฟล์ GRAB Menu สาขา {activeMeta.label}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="gd-filter-grid" role="group" aria-label={`กรองประเภทสินค้าซ้ำสาขา ${activeMeta.label}`}>
+                      {filterCards.map(card => (
+                        <button
+                          key={card.key}
+                          type="button"
+                          aria-pressed={grabDuplicateFilter === card.key}
+                          className={`pn-filter-btn${grabDuplicateFilter === card.key ? ' is-active' : ''}${card.warn ? ' is-warn' : ''}`}
+                          onClick={() => { setGrabDuplicateFilter(card.key); setGrabDuplicateLimit(50) }}
+                        >
+                          <span className="pn-filter-top">
+                            <strong>{card.label}</strong>
+                            <span className="pn-filter-count">{card.count.toLocaleString('th-TH')}</span>
+                          </span>
+                          <small className="pn-filter-detail">{card.detail}</small>
+                        </button>
+                      ))}
+                    </div>
+
+                    {activeReport.duplicateGroupCount === 0 ? (
+                      <div className="gd-state-box is-clean" role="status">
+                        <div className="gd-state-icon"><WorkspaceIcon name="check" /></div>
+                        <h3>ไม่พบสินค้าซ้ำใน GRAB Menu สาขา {activeMeta.label}</h3>
+                        <p>
+                          ตรวจสอบแล้ว {activeReport.totalRows.toLocaleString('th-TH')} แถว · {activeReport.uniqueSkuCount.toLocaleString('th-TH')} รหัส SKU ไม่ซ้ำ · {activeReport.uniqueNameCount.toLocaleString('th-TH')} ชื่อสินค้าไม่ซ้ำ · ไฟล์ {activeReport.fileName}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="gd-search-bar">
+                          <label className="gd-search-input-wrap">
+                            <WorkspaceIcon name="search" />
+                            <input
+                              type="search"
+                              aria-label={`ค้นหาสินค้าซ้ำสาขา ${activeMeta.label}`}
+                              placeholder="ค้นหา SKU, ชื่อสินค้า หรือเลขแถว CSV..."
+                              value={grabDuplicateSearch}
+                              onChange={event => { setGrabDuplicateSearch(event.target.value); setGrabDuplicateLimit(50) }}
+                              onKeyDown={event => { if (event.key === 'Escape' && grabDuplicateSearch) { event.preventDefault(); event.stopPropagation(); setGrabDuplicateSearch('') } }}
+                            />
+                          </label>
+                          <span className="gd-search-meta" role="status">
+                            แสดง <strong>{visibleGroups.length.toLocaleString('th-TH')}</strong> / {filteredGroups.length.toLocaleString('th-TH')} กลุ่ม
+                            {(grabDuplicateFilter !== 'all' || grabDuplicateSearch.trim()) && ` (จากทั้งหมด ${activeReport.duplicateGroupCount.toLocaleString('th-TH')} กลุ่ม)`}
+                          </span>
+                          {(grabDuplicateFilter !== 'all' || grabDuplicateSearch.trim()) && (
+                            <button type="button" className="pc-text-button" onClick={() => { setGrabDuplicateFilter('all'); setGrabDuplicateSearch(''); setGrabDuplicateLimit(50) }}>
+                              ล้างตัวกรอง
+                            </button>
+                          )}
+                        </div>
+
+                        {filteredGroups.length === 0 ? (
+                          <div className="gd-state-box" role="status">
+                            <div className="gd-state-icon"><WorkspaceIcon name="search" /></div>
+                            <h3>ไม่พบรายการซ้ำที่ตรงกับเงื่อนไข</h3>
+                            <p>ลองเปลี่ยนประเภทตัวกรองหรือคำค้นหาเพื่อดูรายการซ้ำทั้งหมดของสาขา {activeMeta.label}</p>
+                            <button type="button" className="pc-button" onClick={() => { setGrabDuplicateFilter('all'); setGrabDuplicateSearch(''); setGrabDuplicateLimit(50) }}>
+                              แสดงรายการซ้ำทั้งหมด
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="gd-groups">
+                              {visibleGroups.map((group, index) => (
+                                <article key={group.id} className={`gd-group-card${group.hasPriceDiff ? ' has-price-diff' : ''}`}>
+                                  <header className="gd-group-header">
+                                    <div className="gd-group-left">
+                                      <span className="gd-group-index">#{index + 1}</span>
+                                      {group.hasSkuDup && <span className="gd-badge is-sku">SKU ซ้ำ</span>}
+                                      {group.hasNameDup && <span className="gd-badge is-name">ชื่อสินค้าซ้ำ</span>}
+                                      {group.hasPriceDiff && <span className="gd-badge is-price-diff">ราคาไม่เท่ากัน</span>}
+                                      <span className="gd-group-key">
+                                        {group.duplicateSkus.length > 0 && <>SKU <code>{group.duplicateSkus.join(', ')}</code></>}
+                                        {group.duplicateSkus.length > 0 && group.duplicateNames.length > 0 && ' · '}
+                                        {group.duplicateNames.length > 0 && group.duplicateNames.join(', ')}
+                                      </span>
+                                    </div>
+                                    <span className="gd-group-rows-count">ซ้ำ {group.rows.length.toLocaleString('th-TH')} แถว</span>
+                                  </header>
+                                  <div className="gd-group-table-wrap">
+                                    <table className="gd-group-table" aria-label={`รายละเอียดสินค้าซ้ำกลุ่มที่ ${index + 1} สาขา ${activeMeta.label}`}>
+                                      <thead>
+                                        <tr>
+                                          <th className="gd-col-row">แถว CSV</th>
+                                          <th className="gd-col-sku">รหัส SKU (คอลัมน์ I)</th>
+                                          <th className="gd-col-name">ชื่อสินค้า (คอลัมน์ B)</th>
+                                          <th className="gd-col-price">ราคา GRAB (คอลัมน์ C)</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {group.rows.map(row => (
+                                          <tr key={row.rowNumber}>
+                                            <td className="gd-col-row">แถว {row.rowNumber.toLocaleString('th-TH')}</td>
+                                            <td className={`gd-col-sku${row.skuDuplicate ? ' is-dup-cell' : ''}`}>
+                                              {row.sku ? <code>{row.sku}</code> : <span className="gd-empty-cell">— (ไม่มี SKU)</span>}
+                                            </td>
+                                            <td className={`gd-col-name${row.nameDuplicate ? ' is-dup-cell' : ''}`}>
+                                              {row.name || <span className="gd-empty-cell">— (ไม่มีชื่อสินค้า)</span>}
+                                            </td>
+                                            <td className={`gd-col-price${group.hasPriceDiff ? ' is-price-diff-cell' : ''}`}>
+                                              {row.price !== null ? formatMoney(row.price) : row.rawPrice ? <span className="gd-empty-cell">{row.rawPrice}</span> : <span className="gd-empty-cell">—</span>}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </article>
+                              ))}
+                            </div>
+
+                            {filteredGroups.length > grabDuplicateLimit && (
+                              <div className="gd-more-wrap">
+                                <button type="button" className="gc-more" onClick={() => setGrabDuplicateLimit(value => value + 50)}>
+                                  แสดงเพิ่มอีก {Math.min(50, filteredGroups.length - grabDuplicateLimit).toLocaleString('th-TH')} กลุ่ม · แสดงแล้ว {grabDuplicateLimit.toLocaleString('th-TH')} / {filteredGroups.length.toLocaleString('th-TH')}
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <footer className="pc-modal-footer gd-footer">
+                <div className="gd-footer-meta">
+                  <span>โหลดแล้ว {loadedBranchCount} / 3 สาขา · ตรวจบนเบราว์เซอร์เท่านั้น ไม่บันทึกหรือแก้ไขฐานข้อมูล</span>
+                  {hasAnyBranchData && (
+                    <button type="button" className="pc-text-button" onClick={clearAllGrabDuplicates}>ล้างไฟล์ทั้งหมด</button>
+                  )}
+                </div>
+                <button type="button" className="pc-button pc-button-primary" onClick={() => setShowGrabDuplicateModal(false)}>ปิด</button>
+              </footer>
             </div>
           </StudioModal>
         )
