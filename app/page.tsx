@@ -2651,9 +2651,9 @@ async function confirmUpdatePrices() {
   )
   const pendingFilterButtons: Array<{ key: PendingViewFilter; label: string; detail: string; count: number; warn?: boolean }> = [
     { key: 'all', label: 'ปรับราคาทั้งหมด', detail: `รายการ PENDING ทั้งหมดของสาขา ${pendingActiveBranch}`, count: pendingRows.length },
-    { key: 'formula', label: 'ราคาไม่ตรงกับสูตรขาย (R05.105)', detail: 'พักขายอัตโนมัติตามเกณฑ์สูตร R05.105', count: pendingFormulaMismatchCount, warn: pendingFormulaMismatchCount > 0 },
-    { key: 'promaxx', label: 'ราคาไม่ตรงกับราคา PROMAXX (R05.103)', detail: 'อ้างอิงราคาขาย PROMAXX · ไม่พักขายอัตโนมัติ', count: pendingMismatchCount },
-    { key: 'manual', label: 'สินค้าที่กำหนดเอง', detail: 'รายการที่เพิ่มเข้า PENDING เอง', count: pendingManualCount },
+    { key: 'formula', label: 'ราคาไม่ตรงกับสูตรขาย (R05.105)', detail: 'เข้า PENDING เอง', count: pendingFormulaMismatchCount, warn: pendingFormulaMismatchCount > 0 },
+    { key: 'promaxx', label: 'ราคาไม่ตรงกับราคา PROMAXX (R05.103)', detail: 'อ้างอิงกับราคา PROMAXX · ไม่เข้า PENDING เอง', count: pendingMismatchCount },
+    { key: 'manual', label: 'สินค้าที่กำหนดเอง', detail: 'เลือกเข้า PENDING เอง', count: pendingManualCount },
   ]
   const pendingPriceExportLabel = pendingViewFilter === 'promaxx'
     ? `Export ปรับราคา GRAB ตาม PROMAXX · ${pendingActiveBranch}`
