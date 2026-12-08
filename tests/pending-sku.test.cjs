@@ -458,17 +458,19 @@ test('product Pending coverage follows the union of manual and automatic branche
 
 test('selectPendingRunSkuSets defaults to pendingSkuSets and supports per-branch filters without non-PENDING rows', () => {
   const checks = pending.buildPendingPriceChecks([
-    product('00001', { src_price: '0', promaxx_price: '50', new_promaxx_price: '0' }),
-    product('00002', { sss_price: '120', promaxx_price: '120', new_promaxx_price: '150' }),
+    product('00001', { src_price: '0', promaxx_price: '50', new_promaxx_price: '0', sss_price: '90' }),
+    product('00002', { src_price: '100', sss_price: '120', promaxx_price: '120', new_promaxx_price: '150' }),
     product('00003', { kkl_price: '0', promaxx_price: '0', new_promaxx_price: '0' }),
-    product('00004', { kkl_price: '10', promaxx_price: '25', new_promaxx_price: '10' }),
+    product('00004', { kkl_price: '10', promaxx_price: '25', new_promaxx_price: '50' }),
+    product('00005', { kkl_price: '10', promaxx_price: '10', new_promaxx_price: '50' }),
     product('NONPENDING', { kkl_price: '10', promaxx_price: '999', new_promaxx_price: '10' }),
   ], parsePrice)
   const entries = normalize([
     { sku: '00001', branches: ['SRC', 'SSS'], manualBranches: ['SRC'], autoPriceBranches: ['SSS'] },
     { sku: '00002', branches: ['SRC', 'SSS'], manualBranches: ['SRC'], autoPriceBranches: ['SSS'] },
     { sku: '00003', branches: ['KKL', 'WRD'], manualBranches: ['KKL', 'WRD'], autoPriceBranches: [] },
-    { sku: '00004', branches: ['KKL'], manualBranches: ['KKL'], autoPriceBranches: [] },
+    { sku: '00004', branches: ['KKL'], manualBranches: [], autoPriceBranches: ['KKL'] },
+    { sku: '00005', branches: ['KKL'], manualBranches: [], autoPriceBranches: ['KKL'] },
     { sku: 'CLOSED', branches: [], manualBranches: [], autoPriceBranches: [], resolvedPrices: { src: { grabCents: 100, promaxxCents: 100 } } },
     { sku: 'LEGACY' },
     { sku: 'OLD', branches: ['WRD', 'ONN'] },
@@ -476,18 +478,26 @@ test('selectPendingRunSkuSets defaults to pendingSkuSets and supports per-branch
 
   assert.deepEqual(pending.selectPendingRunSkuSets(entries, checks), engine.pendingSkuSets(entries))
 
-  const scoped = pending.selectPendingRunSkuSets(entries, checks, { src: 'manual', sss: 'formula', kkl: 'promaxx' })
+  // promaxx-manual uses OR (manual OR GRAB != PROMAXX), deduplicating overlapping rows,
+  // excluding auto-only rows whose GRAB == PROMAXX (00005), and never pulling in non-PENDING rows.
+  const scoped = pending.selectPendingRunSkuSets(entries, checks, { src: 'promaxx-manual', sss: 'formula', kkl: 'promaxx-manual' })
   assert.deepEqual([...scoped.src], ['00001', '00002', 'LEGACY'])
   assert.deepEqual([...scoped.sss], ['00001', '00002'])
-  assert.deepEqual([...scoped.kkl], ['00004'])
+  assert.deepEqual([...scoped.kkl], ['00003', '00004', 'LEGACY'])
+  assert.equal(scoped.kkl.has('00005'), false, 'auto-only SKU matching PROMAXX is excluded from promaxx-manual')
   assert.equal(scoped.kkl.has('NONPENDING'), false, 'non-PENDING rows are never pulled in by GRAB != PROMAXX')
 
-  // Missing GRAB price must not match formula filter even when held automatically
+  // 00004 differs from both formula (50) and PROMAXX (25), so it overlaps across formula and promaxx-manual cards.
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'kkl', 'formula', checks).map(e => e.sku), ['00004', '00005'])
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'kkl', 'promaxx-manual', checks).map(e => e.sku), ['00003', '00004', 'LEGACY'])
+
+  // Missing GRAB price must not match formula filter or auto-only PROMAXX check, while manual entries still match promaxx-manual.
   const missingGrabChecks = pending.buildPendingPriceChecks([
     { 'รหัสสินค้า (SKU NUMBER)': '00002', '*ชื่อสินค้า (NAME)': 'สินค้า 00002', branch: 'sss', promaxx_price: '120', new_promaxx_price: '150' },
   ], parsePrice)
-  const formulaMissing = pending.selectPendingRunSkuSets(entries, missingGrabChecks, { sss: 'formula' })
-  assert.equal(formulaMissing.sss.has('00002'), false)
+  assert.equal(pending.selectPendingRunSkuSets(entries, missingGrabChecks, { sss: 'formula' }).sss.has('00002'), false)
+  assert.equal(pending.selectPendingRunSkuSets(entries, missingGrabChecks, { sss: 'promaxx-manual' }).sss.has('00002'), false)
+  assert.equal(pending.selectPendingRunSkuSets(entries, missingGrabChecks, { src: 'promaxx-manual' }).src.has('00002'), true)
 })
 
 test('selectPendingRunSkuSets applies per-branch SKU exclusions and matches filterPendingBranchEntries', () => {
@@ -501,11 +511,12 @@ test('selectPendingRunSkuSets applies per-branch SKU exclusions and matches filt
   ])
 
   assert.deepEqual(pending.filterPendingBranchEntries(entries, 'src', 'formula', checks).map(e => e.sku), ['00001'])
-  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'src', 'manual', checks).map(e => e.sku), ['00001', '00002'])
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'src', 'promaxx-manual', checks).map(e => e.sku), ['00001', '00002'])
   assert.deepEqual(pending.filterPendingBranchEntries(entries, 'sss', 'formula', checks).map(e => e.sku), ['00001', '00002'])
+  assert.deepEqual(pending.filterPendingBranchEntries(entries, 'sss', 'promaxx-manual', checks).map(e => e.sku), ['00001', '00002'])
 
   const excluded = { src: new Set(['00002']), sss: new Set(['00001', '00002']) }
-  const selected = pending.selectPendingRunSkuSets(entries, checks, { src: 'manual', sss: 'all' }, excluded)
+  const selected = pending.selectPendingRunSkuSets(entries, checks, { src: 'promaxx-manual', sss: 'all' }, excluded)
   assert.deepEqual([...selected.src], ['00001'])
   assert.deepEqual([...selected.sss], [])
 })

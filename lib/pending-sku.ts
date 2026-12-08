@@ -2,7 +2,7 @@ import { ENGINE_BRANCHES, ENGINE_STORES, normalizeStockSku, parseEngineCsv, pend
 
 export const PENDING_BRANCHES = ['SRC', 'SSS', 'KKL', 'WRD', 'ONN'] as const
 export type PendingBranch = typeof PENDING_BRANCHES[number]
-export type PendingViewFilter = 'all' | 'formula' | 'promaxx' | 'manual'
+export type PendingViewFilter = 'all' | 'formula' | 'promaxx-manual'
 // formulaCents is absent in pairs closed before the R05.105 formula was compared. Those match on GRAB alone.
 export interface PendingPricePair { grabCents: number | null; promaxxCents: number | null; formulaCents?: number | null }
 export interface PendingSkuEntry {
@@ -122,13 +122,12 @@ function matchesPendingViewFilter(
 ): boolean {
   if (filter === 'all') return true
   const branchName = branch.toUpperCase() as PendingBranch
-  if (filter === 'manual') {
-    const manual = entry.manualBranches ?? (entry.branches?.length ? entry.branches : ['SRC', 'SSS', 'KKL'])
-    return manual.includes(branchName)
-  }
   const check = checks.get(normalizeStockSku(entry.sku))
-  const target = filter === 'promaxx' ? check?.promaxx : check?.formula
-  return comparePendingPrices(check?.prices[branch], target) === 'diff'
+  if (filter === 'promaxx-manual') {
+    const manual = entry.manualBranches ?? (entry.branches?.length ? entry.branches : ['SRC', 'SSS', 'KKL'])
+    return manual.includes(branchName) || comparePendingPrices(check?.prices[branch], check?.promaxx) === 'diff'
+  }
+  return comparePendingPrices(check?.prices[branch], check?.formula) === 'diff'
 }
 
 export function filterPendingBranchEntries(
