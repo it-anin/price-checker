@@ -19,7 +19,8 @@ function loadTsModule(relativePath, mocks = {}) {
 }
 
 const engine = loadTsModule('../lib/process-engine.ts')
-const duplicates = loadTsModule('../lib/grab-menu-duplicates.ts', { './process-engine': engine })
+const pendingSku = loadTsModule('../lib/pending-sku.ts', { './process-engine': engine })
+const duplicates = loadTsModule('../lib/grab-menu-duplicates.ts', { './process-engine': engine, './pending-sku': pendingSku })
 
 function menuCsv(dataLines, header = [
   'Category,Item Name,Price,D,E,F,G,H,SKU',
@@ -224,9 +225,78 @@ test('filterGrabMenuDuplicateGroups filters by type, priceDiff, and search query
   assert.equal(duplicates.filterGrabMenuDuplicateGroups(report.groups, 'all', '6').length, 1)
 })
 
-test('price-checking UI exposes GRAB duplicate check only in the Price Checking view without Excel export', () => {
+test('getGrabDuplicateRowPendingStatus classifies manual, auto, both, unsaved auto, closed, missing, and no-sku per branch', () => {
+  const entries = pendingSku.normalizePendingEntries([
+    { sku: '000100', name: 'Manual Only', branches: ['SRC'], manualBranches: ['SRC'], autoPriceBranches: [] },
+    { sku: '000200', name: 'Auto Only', branches: ['SRC', 'KKL'], manualBranches: [], autoPriceBranches: ['SRC', 'KKL'] },
+    { sku: '000300', name: 'Both Origins', branches: ['SRC'], manualBranches: ['SRC'], autoPriceBranches: ['SRC'] },
+    { sku: '000400', name: 'Legacy Manual', branches: ['SSS'] },
+    {
+      sku: '000500',
+      name: 'Closed SRC',
+      branches: [],
+      manualBranches: [],
+      autoPriceBranches: [],
+      resolvedPrices: { src: { grabCents: 2500, promaxxCents: 2500, formulaCents: 2500 } },
+    },
+    { sku: 'ab-09', name: 'Mixed Case', branches: ['KKL'] },
+  ])
+  const index = duplicates.indexPendingEntriesBySku(entries)
+
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('', 'src', index, true), { state: 'no-sku' })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('   ', 'src', index, true), { state: 'no-sku' })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000100', 'src', index, true), { state: 'pending', origin: 'manual', unsavedAuto: false })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000100', 'kkl', index, true), { state: 'missing' })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('100', 'src', index, true), { state: 'missing' })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000200', 'src', index, true), { state: 'pending', origin: 'auto', unsavedAuto: false })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000200', 'src', index, false), { state: 'pending', origin: 'auto', unsavedAuto: true })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000300', 'src', index, false), { state: 'pending', origin: 'both', unsavedAuto: false })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000400', 'sss', index, true), { state: 'pending', origin: 'manual', unsavedAuto: false })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('000500', 'src', index, true), { state: 'missing' })
+  assert.deepEqual(duplicates.getGrabDuplicateRowPendingStatus('AB-09', 'kkl', index, true), { state: 'pending', origin: 'manual', unsavedAuto: false })
+})
+
+test('filterGrabMenuDuplicateGroupsByPending and collectMissingPendingSkus handle mixed groups, repeated SKUs, and blank SKUs', () => {
+  const csv = menuCsv([
+    // Group 1: duplicate SKU 000123 (both rows missing in SRC)
+    'ยา,พาราเซตามอล 500 มก.,25,d,e,f,g,h,000123',
+    'ยา,พาราเซตามอล 500 มก.,30,d,e,f,g,h,000123',
+    // Group 2: duplicate name with 2 different SKUs (000789 already PENDING in SRC, 000790 missing in SRC)
+    'เวชภัณฑ์,แอลกอฮอล์ 70% 60 มล.,35,d,e,f,g,h,000789',
+    'เวชภัณฑ์,แอลกอฮอล์ 70% 60 มล.,35,d,e,f,g,h,000790',
+    // Group 3: duplicate SKU 000999 (already PENDING in SRC)
+    'ของแถม,ชุดทดสอบฟรี,0,d,e,f,g,h,000999',
+    'ของแถม,ชุดทดสอบฟรี,0,d,e,f,g,h,000999',
+    // Group 4: duplicate name with blank SKU on both rows (cannot be added to PENDING)
+    'อื่นๆ,สินค้าไม่มีรหัส,10,d,e,f,g,h,',
+    'อื่นๆ,สินค้าไม่มีรหัส,10,d,e,f,g,h,',
+  ])
+  const report = duplicates.analyzeGrabMenuDuplicates('src.csv', csv)
+  const index = duplicates.indexPendingEntriesBySku(pendingSku.normalizePendingEntries([
+    { sku: '000789', name: 'Alcohol', branches: ['SRC'], manualBranches: ['SRC'], autoPriceBranches: [] },
+    { sku: '000999', name: 'Free', branches: ['SRC'], manualBranches: [], autoPriceBranches: ['SRC'] },
+  ]))
+
+  assert.equal(duplicates.filterGrabMenuDuplicateGroupsByPending(report.groups, 'all', 'src', index).length, 4)
+  // Groups 1 & 2 have at least one missing SKU; Group 3 is all pending; Group 4 has only no-sku rows
+  assert.equal(duplicates.filterGrabMenuDuplicateGroupsByPending(report.groups, 'missing', 'src', index).length, 2)
+  // Groups 2 & 3 have at least one pending SKU
+  assert.equal(duplicates.filterGrabMenuDuplicateGroupsByPending(report.groups, 'pending', 'src', index).length, 2)
+  // In KKL, 000123, 000789, 000790, and 000999 are all missing (Groups 1, 2, 3)
+  assert.equal(duplicates.filterGrabMenuDuplicateGroupsByPending(report.groups, 'missing', 'kkl', index).length, 3)
+
+  const missingSrc = duplicates.collectMissingPendingSkus(report.groups, 'src', index)
+  assert.deepEqual(missingSrc.skus, ['000123', '000790'])
+  assert.equal(missingSrc.names.get('000123'), 'พาราเซตามอล 500 มก.')
+  assert.equal(missingSrc.names.get('000790'), 'แอลกอฮอล์ 70% 60 มล.')
+  assert.equal(missingSrc.names.has('000789'), false)
+  assert.equal(missingSrc.names.has('000999'), false)
+})
+
+test('price-checking UI exposes GRAB duplicate check only in the Price Checking view with PENDING Add and no Excel export', () => {
   const page = fs.readFileSync(new URL('../app/page.tsx', import.meta.url), 'utf8')
   assert.match(page, /openGrabDuplicateModal/)
+  assert.match(page, /handleAddDuplicateSkusToPending/)
   assert.match(page, /ตรวจสินค้าซ้ำ GRAB/)
   const toolGroupsBlock = page.slice(page.indexOf('const toolGroups'), page.indexOf('const normalizeToolText'))
   assert.ok(toolGroupsBlock.length > 0)
@@ -235,5 +305,7 @@ test('price-checking UI exposes GRAB duplicate check only in the Price Checking 
   assert.ok(catalogBlock.length > 0)
   assert.doesNotMatch(catalogBlock, /openGrabDuplicateModal|ตรวจสินค้าซ้ำ/)
   const modalSection = page.slice(page.indexOf('{showGrabDuplicateModal &&'))
+  assert.match(modalSection, /สถานะ PENDING/)
+  assert.match(modalSection, /Add ทั้งหมดที่ยังไม่ PENDING/)
   assert.doesNotMatch(modalSection, /XLSX|writeFile|Export/)
 })

@@ -11,7 +11,7 @@ import { agentOnline, requestStatusText } from '../lib/stock-live'
 import { saveGrabTemplate } from '../lib/grab-template-source'
 import { GRAB_CHANGE_LABELS, grabChangesCsv, grabCsvWithBom, type SavedGrabReview } from '../lib/grab-template-review'
 import { buildPendingPriceChecks, comparePendingPrices, filterPendingBranchEntries, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, selectPendingRunSkuSets, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot, type PendingViewFilter } from '../lib/pending-sku'
-import { GRAB_DUPLICATE_BRANCHES, analyzeGrabMenuDuplicates, filterGrabMenuDuplicateGroups, type GrabMenuDuplicateBranch, type GrabMenuDuplicateFilter, type GrabMenuDuplicateReport } from '../lib/grab-menu-duplicates'
+import { GRAB_DUPLICATE_BRANCHES, analyzeGrabMenuDuplicates, collectMissingPendingSkus, filterGrabMenuDuplicateGroups, filterGrabMenuDuplicateGroupsByPending, getGrabDuplicateRowPendingStatus, indexPendingEntriesBySku, type GrabDuplicatePendingFilter, type GrabMenuDuplicateBranch, type GrabMenuDuplicateFilter, type GrabMenuDuplicateReport } from '../lib/grab-menu-duplicates'
 
 interface Product {
   [key: string]: any
@@ -96,7 +96,8 @@ function StudioModal({ label, width = 900, onClose, children }: { label: string;
   return <dialog ref={dialogRef} className="pc-modal" tabIndex={-1} aria-label={label} style={{ width: `min(${width}px, calc(100vw - 32px))` }} onCancel={event => { event.preventDefault(); onClose() }}>{children}</dialog>
 }
 
-type PopupNotice = { message: string; confirm: boolean; resolve: (answer: boolean) => void }
+type PopupNoticeOptions = { title?: string; confirmLabel?: string; danger?: boolean }
+type PopupNotice = { message: string; confirm: boolean; title?: string; confirmLabel?: string; danger?: boolean; resolve: (answer: boolean) => void }
 
 // Bangkok time, Thai month names (same format as the Grab review card). Null when no valid time exists.
 function formatR05105Time(value: string | null | undefined) {
@@ -107,9 +108,9 @@ function formatR05105Time(value: string | null | undefined) {
 export default function Home() {
   const [popupNotice, setPopupNotice] = useState<PopupNotice | null>(null)
   const popupQueue = useRef<PopupNotice[]>([])
-  function notifyPopup(message: string, confirm = false) {
+  function notifyPopup(message: string, confirm = false, options?: PopupNoticeOptions) {
     return new Promise<boolean>(resolve => {
-      const notice = { message, confirm, resolve }
+      const notice: PopupNotice = { message, confirm, ...options, resolve }
       popupQueue.current.push(notice)
       if (popupQueue.current.length === 1) setPopupNotice(notice)
     })
@@ -183,8 +184,11 @@ export default function Home() {
   const [showGrabDuplicateModal, setShowGrabDuplicateModal] = useState(false)
   const [grabDuplicateTab, setGrabDuplicateTab] = useState<GrabMenuDuplicateBranch>('src')
   const [grabDuplicateFilter, setGrabDuplicateFilter] = useState<GrabMenuDuplicateFilter>('all')
+  const [grabDuplicatePendingFilter, setGrabDuplicatePendingFilter] = useState<GrabDuplicatePendingFilter>('all')
   const [grabDuplicateSearch, setGrabDuplicateSearch] = useState('')
   const [grabDuplicateLimit, setGrabDuplicateLimit] = useState(50)
+  const [grabDuplicateSavingTarget, setGrabDuplicateSavingTarget] = useState<string | null>(null)
+  const [grabDuplicatePendingNotice, setGrabDuplicatePendingNotice] = useState('')
   const [grabDuplicateBranches, setGrabDuplicateBranches] = useState<Record<GrabMenuDuplicateBranch, GrabDuplicateBranchState>>({
     src: { report: null, error: '', loading: false },
     kkl: { report: null, error: '', loading: false },
@@ -531,8 +535,8 @@ export default function Home() {
     return names
   }
 
-  async function editPending(mutation: PendingMutation) {
-    if (engineBusyRef.current || !grabAdminUser || !pendingReadyRef.current) return
+  async function editPending(mutation: PendingMutation, options?: { clearInput?: boolean; fallbackNames?: Map<string, string> }): Promise<boolean> {
+    if (engineBusyRef.current || !grabAdminUser || !pendingReadyRef.current) return false
     engineBusyRef.current = true; setEngineBusy('pending')
     ++pendingLoadRequest.current; ++pendingDbRequest.current
     setPendingDbPrices(previous => ({ ...previous, loading: false }))
@@ -560,19 +564,35 @@ export default function Home() {
           }
           return changed ? next : previous
         })
-        setPendingInput('')
+        if (options?.clearInput !== false) setPendingInput('')
       }
       if (mutation.kind !== 'enrichNames') void refreshPendingDatabase(snapshot.entries)
       if (mutation.kind === 'add') {
-        const wanted = new Set(mutation.skus)
-        const names = await findPendingNames(snapshot.entries.filter(entry => wanted.has(entry.sku)), mutation.branches)
+        const wanted = new Set(mutation.skus.map(normalizeStockSku).filter(Boolean))
+        const targetEntries = snapshot.entries.filter(entry => wanted.has(entry.sku))
+        let names = new Map<string, string>()
+        try {
+          names = await findPendingNames(targetEntries, mutation.branches)
+        } catch (nameError) {
+          if (!options?.fallbackNames?.size) throw nameError
+          logEngine(`PENDING NAME WARNING · ${engineMessage(nameError)}`)
+        }
+        if (options?.fallbackNames?.size) {
+          for (const entry of targetEntries) {
+            if (entry.name.trim() || names.has(entry.sku)) continue
+            const fallback = options.fallbackNames.get(entry.sku)?.trim()
+            if (fallback) names.set(entry.sku, fallback)
+          }
+        }
         if (names.size) acceptPendingSnapshot(await savePendingMutation({ kind: 'enrichNames', names }))
       }
+      return true
     } catch (error) {
       pendingReadyRef.current = false
       const message = `${saved ? 'รายการบันทึกแล้ว แต่เติมชื่อไม่สำเร็จ: ' : ''}${engineMessage(error)}`
       setPendingSaveError(`${message} · โหลดรายการใหม่ก่อนแก้ไขต่อ`)
       logEngine(`PENDING SAVE ERROR · ${message}`)
+      return false
     } finally { engineBusyRef.current = false; setEngineBusy('') }
   }
 
@@ -2602,22 +2622,29 @@ async function confirmUpdatePrices() {
     const hasLoaded = GRAB_DUPLICATE_BRANCHES.some(branch => grabDuplicateBranches[branch].report || grabDuplicateBranches[branch].error)
     if (!hasLoaded) setGrabDuplicateTab(inspectionBranch)
     setGrabDuplicateLimit(50)
+    setGrabDuplicatePendingNotice('')
     setShowGrabDuplicateModal(true)
+    if (!pendingPriceRevision) setPendingPriceRevision(value => value + 1)
+    else if (!pendingSnapshot && !pendingLoading && !engineBusyRef.current) void refreshPendingCard()
   }
 
   function selectGrabDuplicateTab(branch: GrabMenuDuplicateBranch) {
     setGrabDuplicateTab(branch)
     setGrabDuplicateFilter('all')
+    setGrabDuplicatePendingFilter('all')
     setGrabDuplicateSearch('')
     setGrabDuplicateLimit(50)
+    setGrabDuplicatePendingNotice('')
   }
 
   async function handleGrabDuplicateUpload(file: File, branch: GrabMenuDuplicateBranch) {
     const requestId = ++grabDuplicateRequestRef.current[branch]
     setGrabDuplicateTab(branch)
     setGrabDuplicateFilter('all')
+    setGrabDuplicatePendingFilter('all')
     setGrabDuplicateSearch('')
     setGrabDuplicateLimit(50)
+    setGrabDuplicatePendingNotice('')
     setGrabDuplicateBranches(previous => ({
       ...previous,
       [branch]: { report: previous[branch].report, error: '', loading: true },
@@ -2654,8 +2681,10 @@ async function confirmUpdatePrices() {
     }))
     if (grabDuplicateTab === branch) {
       setGrabDuplicateFilter('all')
+      setGrabDuplicatePendingFilter('all')
       setGrabDuplicateSearch('')
       setGrabDuplicateLimit(50)
+      setGrabDuplicatePendingNotice('')
     }
   }
 
@@ -2667,8 +2696,53 @@ async function confirmUpdatePrices() {
       sss: { report: null, error: '', loading: false },
     })
     setGrabDuplicateFilter('all')
+    setGrabDuplicatePendingFilter('all')
     setGrabDuplicateSearch('')
     setGrabDuplicateLimit(50)
+    setGrabDuplicatePendingNotice('')
+  }
+
+  async function handleAddDuplicateSkusToPending(
+    branch: GrabMenuDuplicateBranch,
+    skus: string[],
+    fallbackNames: Map<string, string> | undefined,
+    options: { confirm: boolean; targetKey: string },
+  ) {
+    if (!grabAdminUser) {
+      setPendingAuthOpen(true)
+      setGrabAdminError('')
+      return
+    }
+    if (pendingLoading || !pendingReadyRef.current || engineBusyRef.current) return
+    const uniqueSkus = [...new Set(skus.map(normalizeStockSku).filter(Boolean))]
+    if (!uniqueSkus.length) return
+    const branchLabel = branch.toUpperCase()
+    if (options.confirm) {
+      const ok = await notifyPopup(
+        `ยืนยันเพิ่มสินค้าซ้ำ ${uniqueSkus.length.toLocaleString('th-TH')} SKU เข้า PENDING สาขา ${branchLabel}?\nระบบจะระงับขายสินค้าเหล่านี้เฉพาะสาขา ${branchLabel} ในการกด RUN ครั้งถัดไป`,
+        true,
+        { title: 'ยืนยันเพิ่มเข้า PENDING', confirmLabel: `ยืนยันเพิ่มเข้า ${branchLabel}`, danger: false },
+      )
+      if (!ok) return
+      if (!grabAdminUser || pendingLoading || !pendingReadyRef.current || engineBusyRef.current) return
+    }
+    setGrabDuplicateSavingTarget(options.targetKey)
+    setGrabDuplicatePendingNotice('')
+    try {
+      const saved = await editPending(
+        { kind: 'add', skus: uniqueSkus, branches: [branch] },
+        { clearInput: false, fallbackNames },
+      )
+      if (saved) {
+        const message = uniqueSkus.length === 1
+          ? `เพิ่ม SKU ${uniqueSkus[0]} เข้า PENDING สาขา ${branchLabel} แล้ว`
+          : `เพิ่มสินค้าซ้ำ ${uniqueSkus.length.toLocaleString('th-TH')} SKU เข้า PENDING สาขา ${branchLabel} แล้ว`
+        setGrabDuplicatePendingNotice(message)
+        setStatus(message)
+      }
+    } finally {
+      setGrabDuplicateSavingTarget(null)
+    }
   }
 
   const grabDuplicateTotalGroups = GRAB_DUPLICATE_BRANCHES.reduce(
@@ -4421,16 +4495,21 @@ async function confirmUpdatePrices() {
         )
       })()}
 
-      {popupNotice && <StudioModal label={popupNotice.confirm ? 'ยืนยันการลบหมวดหมู่' : 'แจ้งเตือน'} width={520} onClose={() => dismissPopup(false)}>
-        <div className="pc-modal-panel">
-          <header className="pc-modal-header"><h2><WorkspaceIcon name="alert" />{popupNotice.confirm ? 'ยืนยันการลบหมวดหมู่' : 'แจ้งเตือน'}</h2><button className="pc-modal-close" aria-label="ปิดแจ้งเตือน" onClick={() => dismissPopup(false)}><WorkspaceIcon name="close" /></button></header>
-          <div className="pc-modal-body pc-modal-message">{popupNotice.message}</div>
-          <footer className="pc-modal-footer">
-            {popupNotice.confirm && <button className="pc-button" autoFocus onClick={() => dismissPopup(false)}>ยกเลิก</button>}
-            <button className={`pc-button ${popupNotice.confirm ? 'pc-modal-danger' : 'pc-button-primary'}`} autoFocus={!popupNotice.confirm} onClick={() => dismissPopup(true)}>{popupNotice.confirm ? 'ยืนยันลบ' : 'รับทราบ'}</button>
-          </footer>
-        </div>
-      </StudioModal>}
+      {popupNotice && (() => {
+        const noticeTitle = popupNotice.title ?? (popupNotice.confirm ? 'ยืนยันการลบหมวดหมู่' : 'แจ้งเตือน')
+        const noticeConfirmLabel = popupNotice.confirmLabel ?? (popupNotice.confirm ? 'ยืนยันลบ' : 'รับทราบ')
+        const noticeIsDanger = popupNotice.danger ?? popupNotice.confirm
+        return <StudioModal label={noticeTitle} width={520} onClose={() => dismissPopup(false)}>
+          <div className="pc-modal-panel">
+            <header className="pc-modal-header"><h2><WorkspaceIcon name={noticeIsDanger ? 'alert' : 'check'} />{noticeTitle}</h2><button className="pc-modal-close" aria-label="ปิดแจ้งเตือน" onClick={() => dismissPopup(false)}><WorkspaceIcon name="close" /></button></header>
+            <div className="pc-modal-body pc-modal-message">{popupNotice.message}</div>
+            <footer className="pc-modal-footer">
+              {popupNotice.confirm && <button className="pc-button" autoFocus onClick={() => dismissPopup(false)}>ยกเลิก</button>}
+              <button className={`pc-button ${noticeIsDanger ? 'pc-modal-danger' : 'pc-button-primary'}`} autoFocus={!popupNotice.confirm} onClick={() => dismissPopup(true)}>{noticeConfirmLabel}</button>
+            </footer>
+          </div>
+        </StudioModal>
+      })()}
 
       {/* Image Tooltip */}
       {tooltip && (
@@ -4565,7 +4644,7 @@ async function confirmUpdatePrices() {
         )
       })()}
 
-      {/* GRAB Menu Duplicate Check Modal (Price Checking only, browser-only) */}
+      {/* GRAB Menu Duplicate Check Modal (Price Checking only; CSV check in browser, PENDING Add requires auth) */}
       {showGrabDuplicateModal && (() => {
         const branchMeta: Array<{ key: GrabMenuDuplicateBranch; label: string; inputId: string }> = [
           { key: 'src', label: 'SRC', inputId: 'grabDupInputSrc' },
@@ -4577,22 +4656,43 @@ async function confirmUpdatePrices() {
         const activeReport = activeState.report
         const loadedBranchCount = GRAB_DUPLICATE_BRANCHES.filter(branch => Boolean(grabDuplicateBranches[branch].report)).length
         const hasAnyBranchData = GRAB_DUPLICATE_BRANCHES.some(branch => Boolean(grabDuplicateBranches[branch].report || grabDuplicateBranches[branch].error))
-        const filteredGroups = activeReport ? filterGrabMenuDuplicateGroups(activeReport.groups, grabDuplicateFilter, grabDuplicateSearch) : []
+        const pendingEntriesBySku = productPendingReady && pendingSnapshot ? indexPendingEntriesBySku(pendingSnapshot.entries) : null
+        const pendingAutoSaved = !pendingAutoStatus.loaded || pendingAutoStatus.saved
+        const typeAndSearchGroups = activeReport ? filterGrabMenuDuplicateGroups(activeReport.groups, grabDuplicateFilter, grabDuplicateSearch) : []
+        const pendingMissingGroupCount = pendingEntriesBySku
+          ? filterGrabMenuDuplicateGroupsByPending(typeAndSearchGroups, 'missing', grabDuplicateTab, pendingEntriesBySku).length
+          : 0
+        const pendingPresentGroupCount = pendingEntriesBySku
+          ? filterGrabMenuDuplicateGroupsByPending(typeAndSearchGroups, 'pending', grabDuplicateTab, pendingEntriesBySku).length
+          : 0
+        const filteredGroups = pendingEntriesBySku
+          ? filterGrabMenuDuplicateGroupsByPending(typeAndSearchGroups, grabDuplicatePendingFilter, grabDuplicateTab, pendingEntriesBySku)
+          : typeAndSearchGroups
         const visibleGroups = filteredGroups.slice(0, grabDuplicateLimit)
+        const batchMissing = pendingEntriesBySku
+          ? collectMissingPendingSkus(filteredGroups, grabDuplicateTab, pendingEntriesBySku)
+          : { skus: [] as string[], names: new Map<string, string>() }
+        const batchTargetKey = `${grabDuplicateTab}:__batch__`
+        const hasActiveFilter = grabDuplicateFilter !== 'all' || grabDuplicatePendingFilter !== 'all' || Boolean(grabDuplicateSearch.trim())
         const filterCards: Array<{ key: GrabMenuDuplicateFilter; label: string; detail: string; count: number; warn?: boolean }> = activeReport ? [
           { key: 'all', label: 'ทั้งหมด', detail: `ซ้ำ ${activeReport.duplicateRowCount.toLocaleString('th-TH')} แถว · จาก ${activeReport.totalRows.toLocaleString('th-TH')} แถว`, count: activeReport.duplicateGroupCount },
           { key: 'sku', label: 'SKU ซ้ำ (คอลัมน์ I)', detail: 'รหัส SKU เดียวกันหลายแถว', count: activeReport.skuDuplicateGroupCount },
           { key: 'name', label: 'ชื่อสินค้าซ้ำ (คอลัมน์ B)', detail: 'ชื่อสินค้าเดียวกันหลายแถว', count: activeReport.nameDuplicateGroupCount },
           { key: 'priceDiff', label: 'ราคาต่างกันในกลุ่มซ้ำ', detail: 'แถวที่ซ้ำมีราคาขายไม่เท่ากัน', count: activeReport.priceDiffGroupCount, warn: activeReport.priceDiffGroupCount > 0 },
         ] : []
+        const pendingFilterPills: Array<{ key: GrabDuplicatePendingFilter; label: string; count: number }> = [
+          { key: 'all', label: 'ทั้งหมด', count: typeAndSearchGroups.length },
+          { key: 'missing', label: 'ยังไม่ PENDING', count: pendingMissingGroupCount },
+          { key: 'pending', label: 'PENDING แล้ว', count: pendingPresentGroupCount },
+        ]
 
         return (
-          <StudioModal label="ตรวจสอบสินค้าซ้ำ GRAB Menu" width={1060} onClose={() => setShowGrabDuplicateModal(false)}>
-            <div className="pc-modal-panel" aria-busy={activeState.loading}>
+          <StudioModal label="ตรวจสอบสินค้าซ้ำ GRAB Menu" width={1120} onClose={() => setShowGrabDuplicateModal(false)}>
+            <div className="pc-modal-panel" aria-busy={activeState.loading || Boolean(grabDuplicateSavingTarget)}>
               <header className="pc-modal-header">
                 <div>
                   <h2><WorkspaceIcon name="copy" />ตรวจสอบสินค้าซ้ำ GRAB Menu</h2>
-                  <span>อัปโหลดไฟล์ GRAB Menu (.csv) แยกสาขา เพื่อตรวจ SKU ซ้ำ (คอลัมน์ I) และชื่อสินค้าซ้ำ (คอลัมน์ B) · ทำงานบนเบราว์เซอร์ ไม่แก้ข้อมูล DB</span>
+                  <span>อัปโหลดไฟล์ GRAB Menu (.csv) แยกสาขา เพื่อตรวจ SKU ซ้ำ (คอลัมน์ I) และชื่อสินค้าซ้ำ (คอลัมน์ B) · ตรวจสถานะและเพิ่มเข้า PENDING รายสาขาได้ทันที</span>
                 </div>
                 <button type="button" onClick={() => setShowGrabDuplicateModal(false)} className="pc-modal-close" aria-label="ปิดหน้าต่าง"><WorkspaceIcon name="close" /></button>
               </header>
@@ -4698,6 +4798,35 @@ async function confirmUpdatePrices() {
               </div>
 
               <div id="grab-dup-panel" role="tabpanel" aria-labelledby={`grab-dup-tab-${grabDuplicateTab}`} className="pc-modal-body gd-body">
+                {productPendingError && (
+                  <div className="pe-error gd-pending-error" role="alert">
+                    <span>{productPendingError}</span>
+                    <button type="button" className="pc-button" disabled={Boolean(engineBusy)} onClick={() => void refreshPendingCard()}>
+                      <WorkspaceIcon name="refresh" />โหลด PENDING ใหม่
+                    </button>
+                  </div>
+                )}
+                {pendingLoading && !productPendingError && (
+                  <div className="gd-pending-banner is-info" role="status">
+                    <span className="gd-pending-banner-copy"><WorkspaceIcon name="clock" />กำลังโหลดสถานะ PENDING ของสาขา {activeMeta.label}...</span>
+                  </div>
+                )}
+                {productPendingReady && !pendingAutoSaved && (
+                  <div className="gd-pending-banner is-warn" role="status">
+                    <span className="gd-pending-banner-copy"><WorkspaceIcon name="alert" />ผลตรวจ PENDING อัตโนมัติบางรายการยังไม่บันทึกลงฐานข้อมูล · เข้าสู่ระบบเพื่อบันทึกและเพิ่ม PENDING</span>
+                    {!grabAdminUser && (
+                      <button type="button" className="pc-button" disabled={Boolean(engineBusy)} onClick={() => { setPendingAuthOpen(true); setGrabAdminError('') }}>
+                        เข้าสู่ระบบ
+                      </button>
+                    )}
+                  </div>
+                )}
+                {grabDuplicatePendingNotice && (
+                  <div className="gd-pending-banner is-success" role="status">
+                    <span className="gd-pending-banner-copy"><WorkspaceIcon name="check" />{grabDuplicatePendingNotice}</span>
+                  </div>
+                )}
+
                 {activeState.loading ? (
                   <div className="gd-state-box" role="status">
                     <div className="gd-state-icon"><WorkspaceIcon name="clock" /></div>
@@ -4718,7 +4847,7 @@ async function confirmUpdatePrices() {
                   <div className="gd-state-box">
                     <div className="gd-state-icon"><WorkspaceIcon name="upload" /></div>
                     <h3>ยังไม่ได้เลือกไฟล์ GRAB Menu สาขา {activeMeta.label}</h3>
-                    <p>เลือกไฟล์ CSV ของสาขา {activeMeta.label} (คอลัมน์ B = ชื่อสินค้า, C = ราคา, I = SKU · เริ่มแถว 3) ระบบจะแยกตรวจทั้ง SKU ซ้ำและชื่อสินค้าซ้ำให้ทันที โดยไม่แก้ไขข้อมูลในฐานข้อมูล</p>
+                    <p>เลือกไฟล์ CSV ของสาขา {activeMeta.label} (คอลัมน์ B = ชื่อสินค้า, C = ราคา, I = SKU · เริ่มแถว 3) ระบบจะแยกตรวจทั้ง SKU ซ้ำและชื่อสินค้าซ้ำ พร้อมแสดงสถานะ PENDING ของสาขา {activeMeta.label} ให้ทันที</p>
                     <button type="button" className="pc-button pc-button-primary" onClick={() => document.getElementById(activeMeta.inputId)?.click()}>
                       <WorkspaceIcon name="upload" />เลือกไฟล์ GRAB Menu สาขา {activeMeta.label}
                     </button>
@@ -4767,11 +4896,47 @@ async function confirmUpdatePrices() {
                           </label>
                           <span className="gd-search-meta" role="status">
                             แสดง <strong>{visibleGroups.length.toLocaleString('th-TH')}</strong> / {filteredGroups.length.toLocaleString('th-TH')} กลุ่ม
-                            {(grabDuplicateFilter !== 'all' || grabDuplicateSearch.trim()) && ` (จากทั้งหมด ${activeReport.duplicateGroupCount.toLocaleString('th-TH')} กลุ่ม)`}
+                            {hasActiveFilter && ` (จากทั้งหมด ${activeReport.duplicateGroupCount.toLocaleString('th-TH')} กลุ่ม)`}
                           </span>
-                          {(grabDuplicateFilter !== 'all' || grabDuplicateSearch.trim()) && (
-                            <button type="button" className="pc-text-button" onClick={() => { setGrabDuplicateFilter('all'); setGrabDuplicateSearch(''); setGrabDuplicateLimit(50) }}>
+                          {hasActiveFilter && (
+                            <button type="button" className="pc-text-button" onClick={() => { setGrabDuplicateFilter('all'); setGrabDuplicatePendingFilter('all'); setGrabDuplicateSearch(''); setGrabDuplicateLimit(50) }}>
                               ล้างตัวกรอง
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="gd-pending-toolbar">
+                          <div className="gd-pending-segmented" role="group" aria-label={`กรองสถานะ PENDING สาขา ${activeMeta.label}`}>
+                            {pendingFilterPills.map(pill => (
+                              <button
+                                key={pill.key}
+                                type="button"
+                                disabled={!pendingEntriesBySku}
+                                aria-pressed={grabDuplicatePendingFilter === pill.key}
+                                className={grabDuplicatePendingFilter === pill.key ? 'is-active' : ''}
+                                onClick={() => { setGrabDuplicatePendingFilter(pill.key); setGrabDuplicateLimit(50) }}
+                              >
+                                {pill.label}
+                                <span>{pendingEntriesBySku ? pill.count.toLocaleString('th-TH') : '—'}</span>
+                              </button>
+                            ))}
+                          </div>
+                          {pendingEntriesBySku && batchMissing.skus.length > 0 && (
+                            <button
+                              type="button"
+                              className="pc-button pc-button-primary gd-batch-add-btn"
+                              disabled={Boolean(engineBusy)}
+                              onClick={() => void handleAddDuplicateSkusToPending(
+                                grabDuplicateTab,
+                                batchMissing.skus,
+                                batchMissing.names,
+                                { confirm: true, targetKey: batchTargetKey },
+                              )}
+                            >
+                              <WorkspaceIcon name="plus" />
+                              {grabDuplicateSavingTarget === batchTargetKey
+                                ? `กำลังเพิ่มเข้า ${activeMeta.label}...`
+                                : `Add ทั้งหมดที่ยังไม่ PENDING (${batchMissing.skus.length.toLocaleString('th-TH')} SKU · ${activeMeta.label})`}
                             </button>
                           )}
                         </div>
@@ -4780,8 +4945,8 @@ async function confirmUpdatePrices() {
                           <div className="gd-state-box" role="status">
                             <div className="gd-state-icon"><WorkspaceIcon name="search" /></div>
                             <h3>ไม่พบรายการซ้ำที่ตรงกับเงื่อนไข</h3>
-                            <p>ลองเปลี่ยนประเภทตัวกรองหรือคำค้นหาเพื่อดูรายการซ้ำทั้งหมดของสาขา {activeMeta.label}</p>
-                            <button type="button" className="pc-button" onClick={() => { setGrabDuplicateFilter('all'); setGrabDuplicateSearch(''); setGrabDuplicateLimit(50) }}>
+                            <p>ลองเปลี่ยนประเภทตัวกรอง สถานะ PENDING หรือคำค้นหาเพื่อดูรายการซ้ำทั้งหมดของสาขา {activeMeta.label}</p>
+                            <button type="button" className="pc-button" onClick={() => { setGrabDuplicateFilter('all'); setGrabDuplicatePendingFilter('all'); setGrabDuplicateSearch(''); setGrabDuplicateLimit(50) }}>
                               แสดงรายการซ้ำทั้งหมด
                             </button>
                           </div>
@@ -4812,23 +4977,70 @@ async function confirmUpdatePrices() {
                                           <th className="gd-col-sku">รหัส SKU (คอลัมน์ I)</th>
                                           <th className="gd-col-name">ชื่อสินค้า (คอลัมน์ B)</th>
                                           <th className="gd-col-price">ราคา GRAB (คอลัมน์ C)</th>
+                                          <th className="gd-col-pending">สถานะ PENDING ({activeMeta.label})</th>
                                         </tr>
                                       </thead>
                                       <tbody>
-                                        {group.rows.map(row => (
-                                          <tr key={row.rowNumber}>
-                                            <td className="gd-col-row">แถว {row.rowNumber.toLocaleString('th-TH')}</td>
-                                            <td className={`gd-col-sku${row.skuDuplicate ? ' is-dup-cell' : ''}`}>
-                                              {row.sku ? <code>{row.sku}</code> : <span className="gd-empty-cell">— (ไม่มี SKU)</span>}
-                                            </td>
-                                            <td className={`gd-col-name${row.nameDuplicate ? ' is-dup-cell' : ''}`}>
-                                              {row.name || <span className="gd-empty-cell">— (ไม่มีชื่อสินค้า)</span>}
-                                            </td>
-                                            <td className={`gd-col-price${group.hasPriceDiff ? ' is-price-diff-cell' : ''}`}>
-                                              {row.price !== null ? formatMoney(row.price) : row.rawPrice ? <span className="gd-empty-cell">{row.rawPrice}</span> : <span className="gd-empty-cell">—</span>}
-                                            </td>
-                                          </tr>
-                                        ))}
+                                        {group.rows.map(row => {
+                                          const rowPending = pendingEntriesBySku
+                                            ? getGrabDuplicateRowPendingStatus(row.sku, grabDuplicateTab, pendingEntriesBySku, pendingAutoSaved)
+                                            : null
+                                          const rowTargetKey = `${grabDuplicateTab}:${row.skuKey}`
+                                          const rowSaving = grabDuplicateSavingTarget === rowTargetKey
+                                          return (
+                                            <tr key={row.rowNumber}>
+                                              <td className="gd-col-row">แถว {row.rowNumber.toLocaleString('th-TH')}</td>
+                                              <td className={`gd-col-sku${row.skuDuplicate ? ' is-dup-cell' : ''}`}>
+                                                {row.sku ? <code>{row.sku}</code> : <span className="gd-empty-cell">— (ไม่มี SKU)</span>}
+                                              </td>
+                                              <td className={`gd-col-name${row.nameDuplicate ? ' is-dup-cell' : ''}`}>
+                                                {row.name || <span className="gd-empty-cell">— (ไม่มีชื่อสินค้า)</span>}
+                                              </td>
+                                              <td className={`gd-col-price${group.hasPriceDiff ? ' is-price-diff-cell' : ''}`}>
+                                                {row.price !== null ? formatMoney(row.price) : row.rawPrice ? <span className="gd-empty-cell">{row.rawPrice}</span> : <span className="gd-empty-cell">—</span>}
+                                              </td>
+                                              <td className="gd-col-pending">
+                                                {!rowPending ? (
+                                                  <span className="gd-pending-pill is-muted">
+                                                    {productPendingError ? 'อ่าน PENDING ไม่ได้' : 'กำลังโหลด...'}
+                                                  </span>
+                                                ) : rowPending.state === 'no-sku' ? (
+                                                  <span className="gd-pending-pill is-muted">ไม่มี SKU</span>
+                                                ) : rowPending.state === 'pending' ? (
+                                                  <span className={`gd-pending-pill ${rowPending.unsavedAuto ? 'is-unsaved' : rowPending.origin === 'manual' ? 'is-manual' : 'is-auto'}`}>
+                                                    <WorkspaceIcon name={rowPending.unsavedAuto ? 'clock' : 'check'} />
+                                                    {rowPending.unsavedAuto
+                                                      ? 'PENDING (อัตโนมัติ · ยังไม่บันทึก)'
+                                                      : rowPending.origin === 'both'
+                                                        ? 'PENDING (อัตโนมัติ + เพิ่มเอง)'
+                                                        : rowPending.origin === 'auto'
+                                                          ? 'PENDING (อัตโนมัติ)'
+                                                          : 'PENDING (เพิ่มเอง)'}
+                                                  </span>
+                                                ) : (
+                                                  <div className="gd-pending-missing-cell">
+                                                    <span className="gd-pending-pill is-missing">ยังไม่ PENDING</span>
+                                                    <button
+                                                      type="button"
+                                                      className="pc-button gd-add-btn"
+                                                      disabled={Boolean(engineBusy)}
+                                                      aria-label={`เพิ่ม SKU ${row.sku} เข้า PENDING สาขา ${activeMeta.label}`}
+                                                      onClick={() => void handleAddDuplicateSkusToPending(
+                                                        grabDuplicateTab,
+                                                        [row.skuKey],
+                                                        row.name ? new Map([[row.skuKey, row.name]]) : undefined,
+                                                        { confirm: false, targetKey: rowTargetKey },
+                                                      )}
+                                                    >
+                                                      <WorkspaceIcon name="plus" />
+                                                      {rowSaving ? 'กำลังเพิ่ม...' : `Add เข้า ${activeMeta.label}`}
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </td>
+                                            </tr>
+                                          )
+                                        })}
                                       </tbody>
                                     </table>
                                   </div>
@@ -4853,7 +5065,7 @@ async function confirmUpdatePrices() {
 
               <footer className="pc-modal-footer gd-footer">
                 <div className="gd-footer-meta">
-                  <span>โหลดแล้ว {loadedBranchCount} / 3 สาขา · ตรวจบนเบราว์เซอร์เท่านั้น ไม่บันทึกหรือแก้ไขฐานข้อมูล</span>
+                  <span>โหลดแล้ว {loadedBranchCount} / 3 สาขา · ไฟล์ CSV ตรวจบนเบราว์เซอร์เท่านั้น (การกด Add จะบันทึกเฉพาะรายการ PENDING ของสาขาที่เลือก)</span>
                   {hasAnyBranchData && (
                     <button type="button" className="pc-text-button" onClick={clearAllGrabDuplicates}>ล้างไฟล์ทั้งหมด</button>
                   )}

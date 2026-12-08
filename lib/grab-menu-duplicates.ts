@@ -1,9 +1,16 @@
 import { decodeCsv, normalizeStockSku, parseEngineCsv } from './process-engine'
+import { pendingManualBranches, type PendingBranch, type PendingSkuEntry } from './pending-sku'
 
 export const GRAB_DUPLICATE_BRANCHES = ['src', 'kkl', 'sss'] as const
 export type GrabMenuDuplicateBranch = typeof GRAB_DUPLICATE_BRANCHES[number]
 export type GrabMenuDuplicateKind = 'both' | 'sku' | 'name'
 export type GrabMenuDuplicateFilter = 'all' | 'sku' | 'name' | 'priceDiff'
+export type GrabDuplicatePendingFilter = 'all' | 'missing' | 'pending'
+export type GrabDuplicatePendingOrigin = 'manual' | 'auto' | 'both'
+export type GrabDuplicateRowPendingStatus =
+  | { state: 'no-sku' }
+  | { state: 'missing' }
+  | { state: 'pending'; origin: GrabDuplicatePendingOrigin; unsavedAuto: boolean }
 export type GrabMenuPriceParser = (value: string) => number | null
 
 export interface GrabMenuDuplicateRow {
@@ -309,4 +316,69 @@ export function filterGrabMenuDuplicateGroups(
       String(row.rowNumber).includes(normalizedQuery),
     )
   })
+}
+
+export function indexPendingEntriesBySku(entries: readonly PendingSkuEntry[]): Map<string, PendingSkuEntry> {
+  const indexed = new Map<string, PendingSkuEntry>()
+  for (const entry of entries) {
+    const key = normalizeStockSku(entry.sku)
+    if (key) indexed.set(key, entry)
+  }
+  return indexed
+}
+
+export function getGrabDuplicateRowPendingStatus(
+  sku: string,
+  branch: GrabMenuDuplicateBranch,
+  entriesBySku: ReadonlyMap<string, PendingSkuEntry>,
+  autoSaved = true,
+): GrabDuplicateRowPendingStatus {
+  const key = normalizeStockSku(sku)
+  if (!key) return { state: 'no-sku' }
+  const entry = entriesBySku.get(key)
+  const branchCode = branch.toUpperCase() as PendingBranch
+  if (!entry || !entry.branches.includes(branchCode)) return { state: 'missing' }
+  const manual = pendingManualBranches(entry).includes(branchCode)
+  const auto = Boolean(entry.autoPriceBranches?.includes(branchCode))
+  const origin: GrabDuplicatePendingOrigin = manual && auto ? 'both' : auto ? 'auto' : 'manual'
+  return { state: 'pending', origin, unsavedAuto: !autoSaved && auto && !manual }
+}
+
+export function filterGrabMenuDuplicateGroupsByPending(
+  groups: GrabMenuDuplicateGroup[],
+  pendingFilter: GrabDuplicatePendingFilter,
+  branch: GrabMenuDuplicateBranch,
+  entriesBySku: ReadonlyMap<string, PendingSkuEntry>,
+): GrabMenuDuplicateGroup[] {
+  if (pendingFilter === 'all') return groups
+  return groups.filter(group =>
+    group.rows.some(row => {
+      const status = getGrabDuplicateRowPendingStatus(row.sku, branch, entriesBySku)
+      return pendingFilter === 'missing' ? status.state === 'missing' : status.state === 'pending'
+    }),
+  )
+}
+
+export function collectMissingPendingSkus(
+  groups: GrabMenuDuplicateGroup[],
+  branch: GrabMenuDuplicateBranch,
+  entriesBySku: ReadonlyMap<string, PendingSkuEntry>,
+): { skus: string[]; names: Map<string, string> } {
+  const skus: string[] = []
+  const seen = new Set<string>()
+  const names = new Map<string, string>()
+  for (const group of groups) {
+    for (const row of group.rows) {
+      const status = getGrabDuplicateRowPendingStatus(row.sku, branch, entriesBySku)
+      if (status.state !== 'missing') continue
+      const key = normalizeStockSku(row.sku)
+      if (!key) continue
+      if (!seen.has(key)) {
+        seen.add(key)
+        skus.push(key)
+      }
+      if (row.name && !names.has(key)) names.set(key, row.name)
+    }
+  }
+  return { skus, names }
 }

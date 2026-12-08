@@ -985,19 +985,46 @@ body {
 .gd-group-key code { font: 700 11px var(--font-mono); color: var(--pc-accent-dark); }
 .gd-group-rows-count { font-size: 11px; font-weight: 700; color: var(--pc-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gd-group-table-wrap { overflow-x: auto; scrollbar-width: thin; }
-.gd-group-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 580px; }
+.gd-group-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 760px; }
 .gd-group-table th { text-align: left; padding: 8px 14px; background: #f5f7f1; color: #76806c; font-size: 10px; font-weight: 700; border-bottom: 1px solid var(--pc-line); }
 .gd-group-table th.gd-col-price { text-align: right; }
 .gd-group-table td { padding: 9px 14px; border-bottom: 1px solid #edf0e7; color: var(--pc-ink); vertical-align: middle; }
 .gd-group-table tbody tr:last-child td { border-bottom: 0; }
-.gd-col-row { width: 92px; white-space: nowrap; font: 600 11px Arial, sans-serif; color: var(--pc-muted) !important; font-variant-numeric: tabular-nums; }
-.gd-col-sku { width: 165px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gd-col-row { width: 88px; white-space: nowrap; font: 600 11px Arial, sans-serif; color: var(--pc-muted) !important; font-variant-numeric: tabular-nums; }
+.gd-col-sku { width: 155px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gd-col-sku code { font: 600 12px var(--font-mono); }
 .gd-col-sku.is-dup-cell code { background: #fff1e2; color: var(--pc-accent-dark); padding: 2px 6px; border-radius: 5px; font-weight: 700; }
-.gd-col-name { min-width: 210px; white-space: normal; overflow-wrap: anywhere; }
+.gd-col-name { min-width: 200px; white-space: normal; overflow-wrap: anywhere; }
 .gd-col-name.is-dup-cell { background: #f6f9fc; font-weight: 600; color: #2b4257; }
-.gd-col-price { width: 130px; text-align: right; white-space: nowrap; font-family: Arial, sans-serif; font-variant-numeric: tabular-nums; }
+.gd-col-price { width: 118px; text-align: right; white-space: nowrap; font-family: Arial, sans-serif; font-variant-numeric: tabular-nums; }
 .gd-col-price.is-price-diff-cell { color: var(--pc-danger) !important; font-weight: 700; background: #fff6f2; }
+.gd-col-pending { width: 225px; min-width: 210px; white-space: nowrap; }
+.gd-pending-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; border-radius: 9px; margin-bottom: 12px; font-size: 12px; }
+.gd-pending-banner.is-info { background: #f6f7f1; border: 1px solid var(--pc-line); color: var(--pc-muted); }
+.gd-pending-banner.is-warn { background: #fff6ea; border: 1px solid #ebd1b4; color: #8c4d1a; }
+.gd-pending-banner.is-success { background: var(--pc-success-soft); border: 1px solid #cce0cf; color: var(--pc-success); }
+.gd-pending-banner-copy { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.gd-pending-banner-copy .pc-icon { width: 15px; height: 15px; flex-shrink: 0; }
+.gd-pending-error { margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.gd-pending-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 14px; }
+.gd-pending-segmented { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: #f3f3ec; border: 1px solid var(--pc-line); border-radius: 9px; }
+.gd-pending-segmented button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 11px; border: 0; border-radius: 6px; background: transparent; color: #6c7461; font-size: 11px; font-weight: 600; white-space: nowrap; transition: background .15s, color .15s; }
+.gd-pending-segmented button:hover:not(:disabled) { color: var(--pc-ink); background: #ffffff80; }
+.gd-pending-segmented button.is-active { background: #fff; color: var(--pc-accent-dark); box-shadow: 0 1px 3px #40342914; }
+.gd-pending-segmented span { font: 700 10px Arial, sans-serif; padding: 1px 6px; border-radius: 999px; background: #e6e8de; color: #5f6652; font-variant-numeric: tabular-nums; }
+.gd-pending-segmented button.is-active span { background: var(--pc-soft); color: var(--pc-accent-dark); }
+.gd-batch-add-btn { min-height: 36px !important; padding: 7px 13px !important; font-size: 11px !important; }
+.gd-pending-missing-cell { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.gd-pending-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; line-height: 1.4; white-space: nowrap; }
+.gd-pending-pill .pc-icon { width: 12px; height: 12px; flex-shrink: 0; }
+.gd-pending-pill.is-manual { background: var(--pc-success-soft); color: var(--pc-success); }
+.gd-pending-pill.is-auto { background: #e7f3ec; color: #2f6548; }
+.gd-pending-pill.is-unsaved { background: #fff2df; color: #9a5219; }
+.gd-pending-pill.is-missing { background: var(--pc-danger-soft); color: var(--pc-danger); }
+.gd-pending-pill.is-muted { background: #f1f2ec; color: var(--pc-muted); font-weight: 600; }
+.gd-add-btn { min-height: 30px !important; padding: 4px 10px !important; font-size: 10.5px !important; border-color: #dfbe9a !important; background: #fff9f2 !important; color: var(--pc-accent-dark) !important; }
+.gd-add-btn:hover:not(:disabled) { background: var(--pc-accent) !important; border-color: var(--pc-accent) !important; color: #fff !important; }
+.gd-add-btn .pc-icon { width: 12px; height: 12px; }
 .gd-empty-cell { color: var(--pc-muted); font-size: 11px; }
 .gd-state-box { text-align: center; padding: 38px 20px; border: 1px dashed #d8d3c6; border-radius: 12px; background: #fcfbf8; }
 .gd-state-box.is-clean { border-style: solid; border-color: #cfe0d2; background: #f5faf5; }
@@ -1022,6 +1049,10 @@ body {
   .gd-filter-grid { grid-template-columns: 1fr; gap: 8px; }
   .gd-search-bar { padding: 10px 12px; }
   .gd-search-input-wrap { min-width: 0; width: 100%; flex-basis: 100%; }
+  .gd-pending-toolbar { align-items: stretch; }
+  .gd-pending-segmented { width: 100%; }
+  .gd-pending-segmented button { flex: 1; justify-content: center; }
+  .gd-batch-add-btn { width: 100%; }
   .gd-footer { justify-content: flex-end; }
   .gd-footer-meta { width: 100%; justify-content: space-between; }
 }
