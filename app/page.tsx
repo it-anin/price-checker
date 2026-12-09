@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useEffectEvent, useRef } from 'react'
+import { useState, useEffect, useEffectEvent, useMemo, useRef } from 'react'
 import Link from 'next/link'
 import NextImage from 'next/image'
 import { supabase } from '../lib/supabase'
@@ -12,6 +12,7 @@ import { saveGrabTemplate } from '../lib/grab-template-source'
 import { GRAB_CHANGE_LABELS, grabChangesCsv, grabCsvWithBom, type SavedGrabReview } from '../lib/grab-template-review'
 import { buildPendingPriceChecks, comparePendingPrices, filterPendingBranchEntries, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, selectPendingRunSkuSets, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot, type PendingViewFilter } from '../lib/pending-sku'
 import { GRAB_DUPLICATE_BRANCHES, analyzeGrabMenuDuplicates, collectMissingPendingSkus, filterGrabMenuDuplicateGroups, filterGrabMenuDuplicateGroupsByPending, getGrabDuplicateRowPendingStatus, indexPendingEntriesBySku, type GrabDuplicatePendingFilter, type GrabMenuDuplicateBranch, type GrabMenuDuplicateFilter, type GrabMenuDuplicateReport } from '../lib/grab-menu-duplicates'
+import { DEFAULT_GRAB_REAL_SYNC_FIELD_OPTIONS, buildGrabRealSyncMutations, buildGrabRealSyncPlan, buildPatchForDiffItem, parseGrabRealCsv, type GrabRealBranchFile, type GrabRealSyncField, type GrabRealSyncFieldOptions } from '../lib/grab-real-sync'
 
 interface Product {
   [key: string]: any
@@ -296,6 +297,31 @@ export default function Home() {
   const pendingAutoRequest = useRef('')
   const [pendingAutoPrices, setPendingAutoPrices] = useState(new Map<string, PendingPriceCheck>())
   const [pendingAutoStatus, setPendingAutoStatus] = useState({ loaded: false, saved: false, checkedAt: '', error: '' })
+  const [showGrabRealSyncModal, setShowGrabRealSyncModal] = useState(false)
+  const [grabRealSyncFiles, setGrabRealSyncFiles] = useState<Partial<Record<EngineBranch, GrabRealBranchFile>>>({})
+  const [grabRealSyncFileErrors, setGrabRealSyncFileErrors] = useState<string[]>([])
+  const [grabRealSyncDbProducts, setGrabRealSyncDbProducts] = useState<Record<string, unknown>[]>([])
+  const [grabRealSyncDbLoaded, setGrabRealSyncDbLoaded] = useState(false)
+  const [grabRealSyncDbLoading, setGrabRealSyncDbLoading] = useState(false)
+  const [grabRealSyncDbError, setGrabRealSyncDbError] = useState('')
+  const grabRealSyncDbReqId = useRef(0)
+  const grabRealSyncDbAbort = useRef<AbortController | null>(null)
+  const [grabRealSyncTab, setGrabRealSyncTab] = useState<'new' | 'diff' | 'matched' | 'duplicates'>('new')
+  const [grabRealSyncFieldFilter, setGrabRealSyncFieldFilter] = useState<'all' | GrabRealSyncField>('all')
+  const [grabRealSyncSearch, setGrabRealSyncSearch] = useState('')
+  const [grabRealSyncLimit, setGrabRealSyncLimit] = useState(50)
+  const [grabRealSyncDuplicateChoices, setGrabRealSyncDuplicateChoices] = useState<Record<string, number | 'skip'>>({})
+  const [grabRealSyncFieldOptions, setGrabRealSyncFieldOptions] = useState<GrabRealSyncFieldOptions>(() => ({ ...DEFAULT_GRAB_REAL_SYNC_FIELD_OPTIONS }))
+  const [grabRealSyncExcludedNew, setGrabRealSyncExcludedNew] = useState<string[]>([])
+  const [grabRealSyncExcludedDiff, setGrabRealSyncExcludedDiff] = useState<string[]>([])
+  const [grabRealSyncFullSync, setGrabRealSyncFullSync] = useState(false)
+  const [grabRealSyncSaving, setGrabRealSyncSaving] = useState(false)
+  const [grabRealSyncProgress, setGrabRealSyncProgress] = useState({ current: 0, total: 0, label: '' })
+  const [grabRealSyncNotice, setGrabRealSyncNotice] = useState<{ error: boolean; message: string; failed?: Array<{ sku: string; action: string; error: string }> } | null>(null)
+
+  useEffect(() => {
+    return () => { grabRealSyncDbAbort.current?.abort() }
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -2741,6 +2767,330 @@ async function confirmUpdatePrices() {
     0,
   )
 
+  const grabRealSyncBranchCount = ENGINE_BRANCHES.filter(branch => Boolean(grabRealSyncFiles[branch])).length
+
+  const grabRealSyncPlan = useMemo(() => {
+    if (!grabRealSyncBranchCount || !grabRealSyncDbLoaded) return null
+    return buildGrabRealSyncPlan(grabRealSyncFiles, grabRealSyncDbProducts, grabRealSyncDuplicateChoices)
+  }, [grabRealSyncBranchCount, grabRealSyncDbLoaded, grabRealSyncFiles, grabRealSyncDbProducts, grabRealSyncDuplicateChoices])
+
+  const grabRealSyncExcludedNewSet = useMemo(() => new Set(grabRealSyncExcludedNew), [grabRealSyncExcludedNew])
+  const grabRealSyncExcludedDiffSet = useMemo(() => new Set(grabRealSyncExcludedDiff), [grabRealSyncExcludedDiff])
+
+  const grabRealSyncMutationSummary = useMemo(() => {
+    if (!grabRealSyncPlan) return null
+    const selectedNewSkus = new Set(grabRealSyncPlan.newItems.map(item => item.sku).filter(sku => !grabRealSyncExcludedNewSet.has(sku)))
+    const selectedDiffSkus = new Set(grabRealSyncPlan.diffItems.map(item => item.sku).filter(sku => !grabRealSyncExcludedDiffSet.has(sku)))
+    return buildGrabRealSyncMutations(grabRealSyncPlan, {
+      selectedNewSkus,
+      selectedDiffSkus,
+      fields: grabRealSyncFieldOptions,
+      fullBranchSync: grabRealSyncFullSync,
+      chunkSize: 300,
+    })
+  }, [grabRealSyncPlan, grabRealSyncExcludedNewSet, grabRealSyncExcludedDiffSet, grabRealSyncFieldOptions, grabRealSyncFullSync])
+
+  async function loadGrabRealSyncDbProducts(): Promise<Record<string, unknown>[] | null> {
+    const reqId = ++grabRealSyncDbReqId.current
+    grabRealSyncDbAbort.current?.abort()
+    const controller = new AbortController()
+    grabRealSyncDbAbort.current = controller
+    setGrabRealSyncDbLoading(true)
+    setGrabRealSyncDbError('')
+    try {
+      const res = await fetch('/api/products', { signal: controller.signal, cache: 'no-store' })
+      if (!res.ok) throw new Error('โหลดฐานข้อมูลสินค้าไม่สำเร็จ')
+      const data = await res.json()
+      if (!data.success || !Array.isArray(data.products)) throw new Error(data.error || 'โหลดฐานข้อมูลสินค้าไม่สำเร็จ')
+      if (reqId !== grabRealSyncDbReqId.current) return null
+      const rows = data.products as Record<string, unknown>[]
+      setGrabRealSyncDbProducts(rows)
+      setGrabRealSyncDbLoaded(true)
+      return rows
+    } catch (error) {
+      if (controller.signal.aborted || reqId !== grabRealSyncDbReqId.current) return null
+      setGrabRealSyncDbError(error instanceof Error ? error.message : 'ไม่สามารถเชื่อมต่อฐานข้อมูลสินค้าได้')
+      return null
+    } finally {
+      if (reqId === grabRealSyncDbReqId.current) setGrabRealSyncDbLoading(false)
+    }
+  }
+
+  function openGrabRealSyncModal() {
+    setShowGrabRealSyncModal(true)
+    setGrabRealSyncNotice(null)
+    void loadGrabRealSyncDbProducts()
+  }
+
+  function closeGrabRealSyncModal() {
+    if (grabRealSyncSaving) return
+    setShowGrabRealSyncModal(false)
+  }
+
+  async function handleGrabRealSyncFiles(files: File[]) {
+    if (!files.length || grabRealSyncSaving) return
+    const nextFiles: Partial<Record<EngineBranch, GrabRealBranchFile>> = { ...grabRealSyncFiles }
+    const errors: string[] = []
+    const loadedBranches: EngineBranch[] = []
+
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer()
+        const parsed = parseGrabRealCsv(file.name, buffer, parsePriceRobust)
+        nextFiles[parsed.branch] = parsed
+        loadedBranches.push(parsed.branch)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'อ่านไฟล์ CSV ไม่สำเร็จ'
+        errors.push(`${file.name}: ${message}`)
+      }
+    }
+
+    setGrabRealSyncFileErrors(errors)
+    setGrabRealSyncNotice(null)
+    setGrabRealSyncLimit(50)
+    setGrabRealSyncFieldFilter('all')
+    setGrabRealSyncSearch('')
+
+    if (loadedBranches.length) {
+      setGrabRealSyncFiles(nextFiles)
+      const latestDb = grabRealSyncDbLoaded ? grabRealSyncDbProducts : (await loadGrabRealSyncDbProducts()) ?? []
+      const preview = buildGrabRealSyncPlan(nextFiles, latestDb, grabRealSyncDuplicateChoices)
+      if (preview.newItems.length > 0) setGrabRealSyncTab('new')
+      else if (preview.diffItems.length > 0) setGrabRealSyncTab('diff')
+      else if (preview.duplicates.length > 0) setGrabRealSyncTab('duplicates')
+      else setGrabRealSyncTab('matched')
+      const summaryBranches = [...new Set(loadedBranches)].map(b => b.toUpperCase()).join(', ')
+      setStatus(`อ่านไฟล์ GRAB จริง (${summaryBranches}) แล้ว: สินค้าใหม่ ${preview.newItems.length.toLocaleString('th-TH')} · ข้อมูลไม่ตรง ${preview.diffItems.length.toLocaleString('th-TH')} · SKU ซ้ำ ${preview.duplicates.length.toLocaleString('th-TH')}`)
+    } else if (errors.length) {
+      setStatus(`อ่านไฟล์ GRAB จริงไม่สำเร็จ: ${errors[0]}`)
+    }
+  }
+
+  function clearGrabRealSyncBranch(branch: EngineBranch) {
+    if (grabRealSyncSaving) return
+    setGrabRealSyncFiles(previous => {
+      const next = { ...previous }
+      delete next[branch]
+      return next
+    })
+    setGrabRealSyncDuplicateChoices(previous => {
+      const next = { ...previous }
+      const prefix = `${branch}:`
+      for (const key of Object.keys(next)) {
+        if (key.startsWith(prefix)) delete next[key]
+      }
+      return next
+    })
+    setGrabRealSyncNotice(null)
+    setGrabRealSyncLimit(50)
+  }
+
+  function clearAllGrabRealSync() {
+    if (grabRealSyncSaving) return
+    setGrabRealSyncFiles({})
+    setGrabRealSyncFileErrors([])
+    setGrabRealSyncDuplicateChoices({})
+    setGrabRealSyncExcludedNew([])
+    setGrabRealSyncExcludedDiff([])
+    setGrabRealSyncFullSync(false)
+    setGrabRealSyncFieldFilter('all')
+    setGrabRealSyncSearch('')
+    setGrabRealSyncLimit(50)
+    setGrabRealSyncNotice(null)
+  }
+
+  function toggleGrabRealSyncSkuSelection(tab: 'new' | 'diff', sku: string, checked: boolean) {
+    const setter = tab === 'new' ? setGrabRealSyncExcludedNew : setGrabRealSyncExcludedDiff
+    setter(previous => {
+      const next = new Set(previous)
+      if (checked) next.delete(sku)
+      else next.add(sku)
+      return [...next]
+    })
+  }
+
+  function setGrabRealSyncVisibleSelection(tab: 'new' | 'diff', skus: string[], checked: boolean) {
+    const setter = tab === 'new' ? setGrabRealSyncExcludedNew : setGrabRealSyncExcludedDiff
+    setter(previous => {
+      const next = new Set(previous)
+      for (const sku of skus) {
+        if (checked) next.delete(sku)
+        else next.add(sku)
+      }
+      return [...next]
+    })
+  }
+
+  async function exportGrabRealSyncReport() {
+    if (!grabRealSyncPlan) return
+    const XLSX = await import('xlsx')
+    const wb = XLSX.utils.book_new()
+    const fieldLabelMap: Record<GrabRealSyncField, string> = {
+      name: 'ชื่อสินค้า',
+      category: 'หมวดหมู่',
+      license: 'ทะเบียนสินค้า',
+      photo: 'รูปสินค้า',
+      branch: 'สาขา',
+      branchPrice: 'ราคาสาขา GRAB',
+      dbPrice: 'ราคา DB / Cloud',
+    }
+
+    const newRows = grabRealSyncPlan.newItems.map(item => ({
+      'SKU': item.sku,
+      'ชื่อสินค้า (GRAB)': item.merged.name,
+      'หมวดหมู่ (GRAB)': item.merged.category,
+      'ราคาสินค้า (Col C)': item.merged.defaultPrice ?? '',
+      'ทะเบียนสินค้า (Col J)': item.merged.license,
+      'รูปสินค้า (Col K)': item.merged.photo,
+      'สาขา': item.merged.branches.map(b => b.toUpperCase()).join(', '),
+    }))
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(newRows.length ? newRows : [{ 'หมายเหตุ': 'ไม่มีสินค้าใหม่' }]), 'สินค้าใหม่')
+
+    const diffRows = grabRealSyncPlan.diffItems.map(item => ({
+      'SKU': item.sku,
+      'ฟิลด์ที่ไม่ตรง': item.diffFields.map(f => fieldLabelMap[f]).join(', '),
+      'ชื่อเดิม (DB)': item.diffs.name?.dbValue ?? String(item.dbProduct?.['*ชื่อสินค้า (NAME)'] ?? ''),
+      'ชื่อใหม่ (GRAB)': item.diffs.name?.grabValue ?? '',
+      'หมวดหมู่เดิม (DB)': item.diffs.category?.dbValue ?? '',
+      'หมวดหมู่ใหม่ (GRAB)': item.diffs.category?.grabValue ?? '',
+      'สาขาเดิม (DB)': item.diffs.branch ? item.diffs.branch.dbBranches.map(b => b.toUpperCase()).join(', ') : '',
+      'สาขาใหม่ (Merge)': item.diffs.branch ? item.diffs.branch.nextBranchValue.toUpperCase() : '',
+      'ราคาสาขาไม่ตรง': item.diffs.branchPrices.map(bp => `${bp.branch.toUpperCase()}: ${bp.dbPrice ?? 'ว่าง'} → ${bp.grabPrice}`).join(' | '),
+      'ราคา DB เดิม': item.diffs.dbPrice ? (item.diffs.dbPrice.dbPrice ?? 'ว่าง') : '',
+      'ราคา GRAB (Col C)': item.diffs.dbPrice ? item.diffs.dbPrice.grabPrice : '',
+      'ทะเบียนเดิม (DB)': item.diffs.license?.dbValue ?? '',
+      'ทะเบียนใหม่ (GRAB)': item.diffs.license?.grabValue ?? '',
+      'รูปเดิม (DB)': item.diffs.photo?.dbValue ?? '',
+      'รูปใหม่ (GRAB)': item.diffs.photo?.grabValue ?? '',
+    }))
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(diffRows.length ? diffRows : [{ 'หมายเหตุ': 'ไม่มีรายการที่ข้อมูลไม่ตรง' }]), 'ข้อมูลไม่ตรงกัน')
+
+    const dupRows = grabRealSyncPlan.duplicates.flatMap(group => {
+      const choice = grabRealSyncDuplicateChoices[group.key]
+      return group.rows.map(row => ({
+        'สาขา': group.branch.toUpperCase(),
+        'SKU': group.sku,
+        'แถวที่ใน CSV': row.rowNumber,
+        'ชื่อสินค้า': row.name,
+        'ราคา': row.price ?? row.rawPrice,
+        'หมวดหมู่': row.category,
+        'ทะเบียนสินค้า': row.license,
+        'การเลือกปัจจุบัน': choice === row.rowNumber ? 'เลือกแถวนี้' : 'ข้าม',
+      }))
+    })
+    if (dupRows.length) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dupRows), 'SKU ซ้ำในไฟล์')
+    }
+
+    const absentRows = grabRealSyncPlan.uploadedBranches.flatMap(branch =>
+      (grabRealSyncPlan.absentByBranch[branch] ?? []).map(item => ({
+        'สาขาที่ตรวจ': branch.toUpperCase(),
+        'SKU': item.sku,
+        'ชื่อสินค้า (DB)': item.name,
+        'สาขาปัจจุบันใน DB': item.currentBranches.map(b => b.toUpperCase()).join(', '),
+        'ราคาสาขาปัจจุบัน': item.currentPrice ?? '',
+      })),
+    )
+    if (absentRows.length) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(absentRows), 'ไม่อยู่ในไฟล์')
+    }
+
+    const branchesLabel = grabRealSyncPlan.uploadedBranches.map(b => b.toUpperCase()).join('_')
+    const [yyyy, mm, dd] = engineDate().split('-')
+    XLSX.writeFile(wb, `ตรวจข้อมูล GRAB จริง ${branchesLabel} ${dd}.${mm}.${yyyy}.xlsx`)
+    setStatus(`Export รายงานเทียบข้อมูล GRAB จริง (${branchesLabel}) สำเร็จ`)
+  }
+
+  async function confirmGrabRealSyncSave() {
+    if (!grabRealSyncPlan || !grabRealSyncMutationSummary || grabRealSyncSaving || grabRealSyncDbLoading || grabRealSyncDbError) return
+    const { inserts, updates, removeBranches, chunks } = grabRealSyncMutationSummary
+    const totalRemoveCount = removeBranches.reduce((sum, entry) => sum + entry.skus.length, 0)
+    if (!chunks.length) return
+
+    const lines = [
+      inserts.length ? `• เพิ่มสินค้าใหม่เข้าฐานข้อมูล: ${inserts.length.toLocaleString('th-TH')} SKU` : '',
+      updates.length ? `• อัปเดตข้อมูลสินค้าเดิมที่เลือก: ${updates.length.toLocaleString('th-TH')} SKU` : '',
+      totalRemoveCount ? `• ถอนสาขาออกจาก SKU ที่ไม่อยู่ในไฟล์ (Full Sync): ${removeBranches.map(r => `${r.branch.toUpperCase()} ${r.skus.length.toLocaleString('th-TH')}`).join(', ')} รายการ` : '',
+    ].filter(Boolean)
+
+    const confirmed = await notifyPopup(
+      `ยืนยันบันทึกข้อมูลจากไฟล์ GRAB จริงลงฐานข้อมูล?\n${lines.join('\n')}`,
+      true,
+      {
+        title: 'ยืนยันบันทึกข้อมูล GRAB จริง',
+        confirmLabel: 'ยืนยันบันทึก',
+        danger: totalRemoveCount > 0,
+      },
+    )
+    if (!confirmed) return
+
+    setGrabRealSyncSaving(true)
+    setGrabRealSyncNotice(null)
+    setGrabRealSyncProgress({ current: 0, total: chunks.length, label: 'กำลังบันทึกข้อมูล...' })
+
+    let totalInserted = 0
+    let totalUpdated = 0
+    let totalRemoved = 0
+    const allFailed: Array<{ sku: string; action: string; error: string }> = []
+
+    try {
+      for (let index = 0; index < chunks.length; index++) {
+        const chunk = chunks[index]
+        setGrabRealSyncProgress({
+          current: index,
+          total: chunks.length,
+          label: `กำลังบันทึกชุดที่ ${index + 1} / ${chunks.length}...`,
+        })
+        const res = await fetch('/api/products', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(chunk),
+        })
+        const data = await res.json()
+        totalInserted += Number(data.inserted ?? 0)
+        totalUpdated += Number(data.updated ?? 0)
+        totalRemoved += Number(data.removedBranchCount ?? 0)
+        if (!res.ok || !data.success) {
+          if (Array.isArray(data.failed) && data.failed.length) {
+            allFailed.push(...(data.failed as Array<{ sku: string; action: string; error: string }>))
+          } else {
+            allFailed.push({ sku: `ชุดที่ ${index + 1}`, action: 'sync', error: String(data.error || 'บันทึกไม่สำเร็จ') })
+          }
+        }
+      }
+
+      setGrabRealSyncProgress({ current: chunks.length, total: chunks.length, label: 'กำลังโหลดข้อมูลล่าสุด...' })
+      await Promise.all([
+        loadGrabRealSyncDbProducts(),
+        loadProducts(selectedSheet),
+        loadStats(),
+      ])
+      setPendingPriceRevision(value => value + 1)
+
+      const summaryParts = [
+        `เพิ่มใหม่ ${totalInserted.toLocaleString('th-TH')}`,
+        `อัปเดต ${totalUpdated.toLocaleString('th-TH')}`,
+        ...(totalRemoved > 0 ? [`ถอนสาขา ${totalRemoved.toLocaleString('th-TH')}`] : []),
+      ]
+      if (allFailed.length > 0) {
+        const message = `บันทึกเสร็จบางส่วน (${summaryParts.join(' · ')}) · ไม่สำเร็จ ${allFailed.length.toLocaleString('th-TH')} รายการ`
+        setGrabRealSyncNotice({ error: true, message, failed: allFailed })
+        setStatus(message)
+      } else {
+        const message = `บันทึกข้อมูล GRAB จริงสำเร็จ (${summaryParts.join(' · ')}) ✅`
+        setGrabRealSyncNotice({ error: false, message })
+        setStatus(message)
+      }
+    } catch (error) {
+      const message = `บันทึกไม่สำเร็จ: ${error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ'}`
+      setGrabRealSyncNotice({ error: true, message, failed: allFailed.length ? allFailed : undefined })
+      setStatus(message)
+    } finally {
+      setGrabRealSyncSaving(false)
+      setGrabRealSyncProgress({ current: 0, total: 0, label: '' })
+    }
+  }
+
   function openAddProduct() {
     setIsAdding(true)
     setEditProduct({ 'ประเภทสินค้า': '', '*ชื่อสินค้า (NAME)': '', '*เลขที่ใบอนุญาตโฆษณา': '', '*ราคาสินค้า': '', 'รหัสสินค้า (SKU NUMBER)': '', '*รูปภาพสินค้า': '', 'หมวดหมู่สินค้า (CATEGORIES)': '' })
@@ -2748,6 +3098,7 @@ async function confirmUpdatePrices() {
 
   const toolGroups: { key: string; icon: string; title: string; items: WorkspaceTool[] }[] = [
     { key: 'import', icon: 'upload', title: 'นำเข้าและเตรียมไฟล์', items: [
+      { name: 'นำเข้าและตรวจข้อมูล GRAB จริง', detail: 'CSV · SRC/SSS/KKL', action: openGrabRealSyncModal },
       { name: 'เพิ่มสินค้ารายการเดียว', detail: 'แบบฟอร์ม', action: openAddProduct },
       { name: 'นำเข้า Menu Bulk', detail: 'Excel', action: () => document.getElementById('importInput')?.click() },
       { name: 'นำเข้า Product Master', detail: 'Excel / CSV', action: () => document.getElementById('masterInput')?.click() },
@@ -2820,7 +3171,7 @@ async function confirmUpdatePrices() {
         <Link href="/" className="pc-brand" aria-label="Price Checker หน้าหลัก"><WorkspaceIcon name="tag" /></Link>
         <nav>
           <button className={!engineOpen && !toolsOpen && catalogOpen ? 'is-active' : ''} title="รายการสินค้า" aria-label="รายการสินค้า" onClick={() => { setEngineOpen(false); setToolsOpen(false); setCatalogOpen(true); setPriceFilter('all'); setPageNumber(1) }}><WorkspaceIcon name="nav-products" /><span className="pc-nav-label">รายการสินค้า</span></button>
-          <button className={!engineOpen && !toolsOpen && !catalogOpen ? 'is-active' : ''} title="ตรวจสอบราคา" aria-label="ตรวจสอบราคา" onClick={() => { setEngineOpen(false); setToolsOpen(false); setCatalogOpen(false); setPriceFilter('mismatch'); setPageNumber(1); resetPriceReview() }}><WorkspaceIcon name="nav-price-check" /><span className="pc-nav-label">ตรวจสอบราคา</span></button>
+          <button className={!engineOpen && !toolsOpen && !catalogOpen ? 'is-active' : ''} title="ตรวจสอบราคา" aria-label="ตรวจสอบราคา" onClick={() => { setEngineOpen(false); setToolsOpen(false); setCatalogOpen(false); setPriceFilter(issueCount > 0 ? 'mismatch' : 'all'); setPageNumber(1); resetPriceReview() }}><WorkspaceIcon name="nav-price-check" /><span className="pc-nav-label">ตรวจสอบราคา</span></button>
           <button title="เปรียบเทียบ 3 สาขา" aria-label="เปรียบเทียบ 3 สาขา" onClick={handleMasterBranchCompare}><WorkspaceIcon name="nav-branches" /><span className="pc-nav-label">เปรียบเทียบ 3 สาขา</span></button>
           <button title="นำเข้าสินค้า" aria-label="นำเข้าสินค้า" onClick={() => document.getElementById('importInput')?.click()}><WorkspaceIcon name="nav-import" /><span className="pc-nav-label">นำเข้าสินค้า</span></button>
           <button className={engineOpen ? 'is-active' : ''} ref={engineNavRef} title="PROCESS ENGINE" aria-label="PROCESS ENGINE" aria-pressed={engineOpen} onClick={openProcessEngine}><WorkspaceIcon name="nav-engine" /><span className="pc-nav-label">PROCESS ENGINE</span></button>
@@ -3061,6 +3412,7 @@ async function confirmUpdatePrices() {
           <input type="file" accept=".csv" id="grabDupInputSrc" onChange={e => { if (e.target.files?.[0]) { void handleGrabDuplicateUpload(e.target.files[0], 'src'); e.target.value = '' } }} />
           <input type="file" accept=".csv" id="grabDupInputKkl" onChange={e => { if (e.target.files?.[0]) { void handleGrabDuplicateUpload(e.target.files[0], 'kkl'); e.target.value = '' } }} />
           <input type="file" accept=".csv" id="grabDupInputSss" onChange={e => { if (e.target.files?.[0]) { void handleGrabDuplicateUpload(e.target.files[0], 'sss'); e.target.value = '' } }} />
+          <input type="file" accept=".csv" multiple id="grabRealSyncInput" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; if (files.length) void handleGrabRealSyncFiles(files) }} />
           <input type="file" accept=".xlsx,.xls" id="mmeCheckMmeInput" onChange={e => { if (e.target.files?.[0]) { setMmeCheckMmeFile(e.target.files[0]); e.target.value = '' } }} />
           <input type="file" accept=".xlsx,.xls,.csv" id="masterInput" onChange={e => { if (e.target.files?.[0]) { handleMasterUpload(e.target.files[0]); e.target.value = '' } }} />
         </div>
@@ -3123,7 +3475,7 @@ async function confirmUpdatePrices() {
 
         {!catalogOpen && <div className="pc-inspection-grid" hidden={engineOpen || toolsOpen}>
           <section className="pc-list-column" aria-label="รายการสินค้า">
-            <div className="pc-search-toolbar"><label className="pc-search"><WorkspaceIcon name="search" /><input ref={searchInputRef} type="search" aria-label="ค้นหาสินค้า" placeholder="ค้นหาชื่อสินค้า หรือรหัส SKU..." value={search} disabled={savingPrice} onChange={event => { setSearch(event.target.value); setPageNumber(1); resetPriceReview() }} /><kbd>⌘ K</kbd></label><button className={`pc-button ${filtersOpen ? 'is-selected' : ''}`} aria-expanded={filtersOpen} aria-controls="product-filters" onClick={() => setFiltersOpen(value => !value)}><WorkspaceIcon name="filter" />ตัวกรอง{(branchFilter !== 'all' || selectedSheet !== 'all') && <span className="pc-count">{Number(branchFilter !== 'all') + Number(selectedSheet !== 'all')}</span>}</button><button type="button" className={`pc-button ${grabDuplicateTotalGroups > 0 ? 'is-selected' : ''}`} aria-haspopup="dialog" onClick={openGrabDuplicateModal}><WorkspaceIcon name="copy" />ตรวจสินค้าซ้ำ GRAB{grabDuplicateTotalGroups > 0 && <span className="pc-count">{grabDuplicateTotalGroups.toLocaleString('th-TH')}</span>}</button><button className="pc-icon-button pc-refresh" title="รีเฟรชสินค้า" aria-label="รีเฟรชสินค้า" disabled={loading || savingPrice} onClick={() => search.trim().length >= 3 ? searchProducts(search.trim()) : loadProducts(selectedSheet)}><WorkspaceIcon name="refresh" /></button></div>
+            <div className="pc-search-toolbar"><label className="pc-search"><WorkspaceIcon name="search" /><input ref={searchInputRef} type="search" aria-label="ค้นหาสินค้า" placeholder="ค้นหาชื่อสินค้า หรือรหัส SKU..." value={search} disabled={savingPrice} onChange={event => { setSearch(event.target.value); setPageNumber(1); resetPriceReview() }} /><kbd>⌘ K</kbd></label><button className={`pc-button ${filtersOpen ? 'is-selected' : ''}`} aria-expanded={filtersOpen} aria-controls="product-filters" onClick={() => setFiltersOpen(value => !value)}><WorkspaceIcon name="filter" />ตัวกรอง{(branchFilter !== 'all' || selectedSheet !== 'all') && <span className="pc-count">{Number(branchFilter !== 'all') + Number(selectedSheet !== 'all')}</span>}</button><button type="button" className={`pc-button ${grabRealSyncBranchCount > 0 ? 'is-selected' : ''}`} aria-haspopup="dialog" onClick={openGrabRealSyncModal}><WorkspaceIcon name="upload" />นำเข้า GRAB จริง (CSV){grabRealSyncBranchCount > 0 && <span className="pc-count">{grabRealSyncBranchCount}</span>}</button><button type="button" className={`pc-button ${grabDuplicateTotalGroups > 0 ? 'is-selected' : ''}`} aria-haspopup="dialog" onClick={openGrabDuplicateModal}><WorkspaceIcon name="copy" />ตรวจสินค้าซ้ำ GRAB{grabDuplicateTotalGroups > 0 && <span className="pc-count">{grabDuplicateTotalGroups.toLocaleString('th-TH')}</span>}</button><button className="pc-icon-button pc-refresh" title="รีเฟรชสินค้า" aria-label="รีเฟรชสินค้า" disabled={loading || savingPrice} onClick={() => search.trim().length >= 3 ? searchProducts(search.trim()) : loadProducts(selectedSheet)}><WorkspaceIcon name="refresh" /></button></div>
 
             {filtersOpen && <div className="pc-filters" id="product-filters"><label>หมวดหมู่<select aria-label="กรองหมวดหมู่" value={selectedSheet} disabled={savingPrice} onChange={event => { setSelectedSheet(event.target.value); setPageNumber(1); resetPriceReview() }}><option value="all">ทุกหมวดหมู่ ({stats.sheets.length})</option>{stats.sheets.map(sheet => <option key={sheet.name} value={sheet.name}>{sheet.name} ({sheet.count})</option>)}</select></label><label>สินค้าที่มีในสาขา<select aria-label="กรองสาขา" value={branchFilter} disabled={savingPrice} onChange={event => { setBranchFilter(event.target.value as 'all' | BranchKey); setPageNumber(1); resetPriceReview() }}><option value="all">ทุกสาขา</option>{branches.map(branch => <option key={branch} value={branch}>{branchNames[branch]}</option>)}</select></label><button className="pc-text-button" onClick={() => { setSelectedSheet('all'); setBranchFilter('all'); setPriceFilter('all'); setSearch(''); setPageNumber(1); resetPriceReview() }}>ล้างตัวกรอง</button></div>}
 
@@ -3132,7 +3484,7 @@ async function confirmUpdatePrices() {
               <div className="pc-table-options"><div className="pc-branch-switch" aria-label="เลือกสาขาเปรียบเทียบ">{branches.map(branch => <button key={branch} className={inspectionBranch === branch ? 'is-active' : ''} aria-pressed={inspectionBranch === branch} disabled={savingPrice} onClick={() => { setInspectionBranch(branch); setPageNumber(1); resetPriceReview() }}>{branchNames[branch]}</button>)}</div><span className="pc-price-view"><WorkspaceIcon name="grid" />ดูราคาทุกระบบ</span></div>
 
               {loadError && <div className="pc-load-error" role="alert"><WorkspaceIcon name="clock" /><div><strong>โหลดข้อมูลสินค้าไม่สำเร็จ</strong><p>{loadError}</p></div><button className="pc-button" onClick={() => search.trim().length >= 3 ? searchProducts(search.trim()) : loadProducts(selectedSheet)}>ลองอีกครั้ง</button></div>}
-              {loading ? <div className="pc-loading" role="status" aria-label="กำลังโหลดสินค้า"><span className="pc-loading-label"><i />กำลังโหลดข้อมูลสินค้า...</span>{Array.from({ length: 6 }, (_, index) => <div className="pc-skeleton-row" key={index}><i /><span /><span /><b /></div>)}</div> : !loadError && filteredProducts.length === 0 ? <div className="pc-empty"><WorkspaceIcon name="search" /><h3>{search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? 'ไม่พบสินค้าที่ตรงกับเงื่อนไข' : 'ยังไม่มีรายการสินค้า'}</h3><p>{search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? 'ลองเปลี่ยนคำค้นหา สาขา หรือสถานะราคา' : 'เริ่มต้นด้วยการนำเข้าไฟล์ Excel หรือเพิ่มสินค้าใหม่'}</p>{search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? <button className="pc-button" onClick={() => { setSearch(''); setPriceFilter('all'); setSelectedSheet('all'); setBranchFilter('all'); setPageNumber(1) }}>แสดงสินค้าทั้งหมด</button> : <button className="pc-button pc-button-primary" onClick={() => document.getElementById('importInput')?.click()}><WorkspaceIcon name="upload" />นำเข้าสินค้า</button>}</div> : !loadError && <div className="pc-table-scroll"><table className="pc-products-table pc-expanded-prices"><thead><tr><th className="pc-checkbox-cell"><input type="checkbox" aria-label="เลือกสินค้าทั้งหมดในหน้านี้" checked={pageProducts.length > 0 && pageProducts.every(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)']))} ref={input => { if (input) input.indeterminate = pageProducts.some(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)'])) && !pageProducts.every(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)'])) }} onChange={event => setSelectedSkus(previous => { const next = new Set(previous); pageProducts.forEach(product => event.target.checked ? next.add(product['รหัสสินค้า (SKU NUMBER)']) : next.delete(product['รหัสสินค้า (SKU NUMBER)'])); return next })} /></th><th className="pc-product-column">สินค้า / SKU</th><th scope="col" className="pc-pending-cell" title="✓ อยู่ใน PENDING ครบ 3 สาขา · ✕ ยังไม่ครบ · คลิกดูรายละเอียด">Pending</th><th>ราคา DB / Cloud</th><th>PROMAXX</th><th>New Promaxx</th>{branches.map(branch => <th key={branch}>GRAB {branchNames[branch]}</th>)}<th>สถานะ</th><th><span className="pc-sr-only">รายละเอียด</span></th></tr></thead><tbody>{pageProducts.map(product => {
+              {loading ? <div className="pc-loading" role="status" aria-label="กำลังโหลดสินค้า"><span className="pc-loading-label"><i />กำลังโหลดข้อมูลสินค้า...</span>{Array.from({ length: 6 }, (_, index) => <div className="pc-skeleton-row" key={index}><i /><span /><span /><b /></div>)}</div> : !loadError && filteredProducts.length === 0 ? <div className="pc-empty"><WorkspaceIcon name="search" /><h3>{priceFilter === 'mismatch' && products.length > 0 && !search && selectedSheet === 'all' && branchFilter === 'all' ? `ไม่พบรายการที่ราคา GRAB ${branchNames[inspectionBranch]} ไม่ตรงกับ PROMAXX` : search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? 'ไม่พบสินค้าที่ตรงกับเงื่อนไข' : 'ยังไม่มีรายการสินค้าในฐานข้อมูล'}</h3><p>{priceFilter === 'mismatch' && products.length > 0 && !search && selectedSheet === 'all' && branchFilter === 'all' ? `มีสินค้าทั้งหมดในระบบ ${products.length.toLocaleString('th-TH')} รายการ สามารถกดดูทั้งหมดหรืออัปโหลดไฟล์ GRAB จริง (.csv) เพื่อตรวจเทียบได้` : search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? 'ลองเปลี่ยนคำค้นหา สาขา หรือสถานะราคา' : 'เริ่มต้นด้วยการนำเข้าไฟล์เมนู GRAB จริง (.csv) หรือนำเข้าไฟล์ Excel'}</p><div className="grs-empty-actions">{search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? <button className="pc-button pc-button-primary" onClick={() => { setSearch(''); setPriceFilter('all'); setSelectedSheet('all'); setBranchFilter('all'); setPageNumber(1) }}>แสดงสินค้าทั้งหมด{products.length > 0 ? ` (${products.length.toLocaleString('th-TH')})` : ''}</button> : <><button className="pc-button pc-button-primary" onClick={openGrabRealSyncModal}><WorkspaceIcon name="upload" />นำเข้า GRAB จริง (CSV)</button><button className="pc-button" onClick={() => document.getElementById('importInput')?.click()}><WorkspaceIcon name="file" />นำเข้า Excel</button></>}</div></div> : !loadError && <div className="pc-table-scroll"><table className="pc-products-table pc-expanded-prices"><thead><tr><th className="pc-checkbox-cell"><input type="checkbox" aria-label="เลือกสินค้าทั้งหมดในหน้านี้" checked={pageProducts.length > 0 && pageProducts.every(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)']))} ref={input => { if (input) input.indeterminate = pageProducts.some(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)'])) && !pageProducts.every(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)'])) }} onChange={event => setSelectedSkus(previous => { const next = new Set(previous); pageProducts.forEach(product => event.target.checked ? next.add(product['รหัสสินค้า (SKU NUMBER)']) : next.delete(product['รหัสสินค้า (SKU NUMBER)'])); return next })} /></th><th className="pc-product-column">สินค้า / SKU</th><th scope="col" className="pc-pending-cell" title="✓ อยู่ใน PENDING ครบ 3 สาขา · ✕ ยังไม่ครบ · คลิกดูรายละเอียด">Pending</th><th>ราคา DB / Cloud</th><th>PROMAXX</th><th>New Promaxx</th>{branches.map(branch => <th key={branch}>GRAB {branchNames[branch]}</th>)}<th>สถานะ</th><th><span className="pc-sr-only">รายละเอียด</span></th></tr></thead><tbody>{pageProducts.map(product => {
                 const sku = String(product['รหัสสินค้า (SKU NUMBER)'])
                 const state = priceState(product)
                 const coverage = productPendingReady && productPendingSets ? pendingBranchCoverage(sku, productPendingSets) : null
@@ -4619,6 +4971,747 @@ async function confirmUpdatePrices() {
           </StudioModal>
         )
       })()}
+
+      {/* GRAB Real CSV Catalog Sync & DB Diff Review Modal */}
+      {showGrabRealSyncModal && (() => {
+        const plan = grabRealSyncPlan
+        const summary = grabRealSyncMutationSummary
+        const searchKey = grabRealSyncSearch.trim().toLowerCase()
+        const fieldLabels: Record<GrabRealSyncField, string> = {
+          name: 'ชื่อสินค้า',
+          category: 'หมวดหมู่',
+          license: 'ทะเบียน',
+          photo: 'รูปสินค้า',
+          branch: 'สาขา',
+          branchPrice: 'ราคาสาขา',
+          dbPrice: 'ราคา DB',
+        }
+        const totalAbsentCount = plan
+          ? plan.uploadedBranches.reduce((sum, branch) => sum + (plan.absentByBranch[branch]?.length ?? 0), 0)
+          : 0
+        const resolvedDuplicateCount = plan
+          ? plan.duplicates.filter(group => typeof grabRealSyncDuplicateChoices[group.key] === 'number').length
+          : 0
+
+        const filteredNew = plan
+          ? plan.newItems.filter(item => !searchKey || item.sku.toLowerCase().includes(searchKey) || item.merged.name.toLowerCase().includes(searchKey) || item.merged.category.toLowerCase().includes(searchKey))
+          : []
+        const filteredDiff = plan
+          ? plan.diffItems.filter(item => {
+              if (grabRealSyncFieldFilter !== 'all' && !item.diffFields.includes(grabRealSyncFieldFilter)) return false
+              if (!searchKey) return true
+              const dbName = String(item.dbProduct?.['*ชื่อสินค้า (NAME)'] ?? '').toLowerCase()
+              return item.sku.toLowerCase().includes(searchKey) || item.merged.name.toLowerCase().includes(searchKey) || dbName.includes(searchKey)
+            })
+          : []
+        const filteredMatched = plan
+          ? plan.matchedItems.filter(item => !searchKey || item.sku.toLowerCase().includes(searchKey) || item.merged.name.toLowerCase().includes(searchKey))
+          : []
+        const filteredDuplicates = plan
+          ? plan.duplicates.filter(group => !searchKey || group.sku.toLowerCase().includes(searchKey) || group.rows.some(row => row.name.toLowerCase().includes(searchKey)))
+          : []
+
+        const visibleNew = filteredNew.slice(0, grabRealSyncLimit)
+        const visibleDiff = filteredDiff.slice(0, grabRealSyncLimit)
+        const visibleMatched = filteredMatched.slice(0, grabRealSyncLimit)
+        const visibleDuplicates = filteredDuplicates.slice(0, grabRealSyncLimit)
+
+        const newVisibleSkus = filteredNew.map(item => item.sku)
+        const selectedNewVisibleCount = newVisibleSkus.filter(sku => !grabRealSyncExcludedNewSet.has(sku)).length
+        const diffVisibleSkus = filteredDiff.map(item => item.sku)
+        const selectedDiffVisibleCount = diffVisibleSkus.filter(sku => !grabRealSyncExcludedDiffSet.has(sku)).length
+
+        const totalRemoveOps = summary ? summary.removeBranches.reduce((sum, entry) => sum + entry.skus.length, 0) : 0
+        const totalWriteOps = summary ? summary.inserts.length + summary.updates.length + totalRemoveOps : 0
+        const saveLabelParts = summary
+          ? [
+              summary.inserts.length > 0 ? `เพิ่มใหม่ ${summary.inserts.length.toLocaleString('th-TH')}` : '',
+              summary.updates.length > 0 ? `อัปเดต ${summary.updates.length.toLocaleString('th-TH')}` : '',
+              totalRemoveOps > 0 ? `ถอนสาขา ${totalRemoveOps.toLocaleString('th-TH')}` : '',
+            ].filter(Boolean)
+          : []
+
+        return (
+          <StudioModal label="นำเข้าและตรวจข้อมูล GRAB จริง (CSV)" width={1120} onClose={closeGrabRealSyncModal}>
+            <div className="pc-modal-panel" aria-busy={grabRealSyncDbLoading || grabRealSyncSaving}>
+              <header className="pc-modal-header">
+                <div>
+                  <h2><WorkspaceIcon name="upload" />นำเข้าและตรวจข้อมูล GRAB จริง (CSV)</h2>
+                  <span>อ่านคอลัมน์ B ชื่อ · C ราคา · D หมวดหมู่ · I SKU · J ทะเบียน · K รูป · S สาขา (StoreID) อัตโนมัติ · ตรวจทานก่อนบันทึกทุกครั้ง</span>
+                </div>
+                <button type="button" className="pc-modal-close" aria-label="ปิดหน้าต่าง" disabled={grabRealSyncSaving} onClick={closeGrabRealSyncModal}>
+                  <WorkspaceIcon name="close" />
+                </button>
+              </header>
+
+              {/* Upload & DB status bar */}
+              <div className="grs-top-bar">
+                <div className="grs-top-actions">
+                  <button
+                    type="button"
+                    className="pc-button pc-button-primary"
+                    disabled={grabRealSyncSaving}
+                    onClick={() => document.getElementById('grabRealSyncInput')?.click()}
+                  >
+                    <WorkspaceIcon name="upload" />
+                    เลือกไฟล์ GRAB CSV (1 หรือหลายสาขา)
+                  </button>
+                  <button
+                    type="button"
+                    className="pc-button"
+                    disabled={grabRealSyncSaving || grabRealSyncDbLoading}
+                    onClick={() => void loadGrabRealSyncDbProducts()}
+                  >
+                    <WorkspaceIcon name="refresh" />
+                    {grabRealSyncDbLoading ? 'กำลังโหลด DB...' : 'โหลด DB ล่าสุด'}
+                  </button>
+                  <span className={`grs-db-status${grabRealSyncDbError ? ' is-error' : grabRealSyncDbLoaded ? ' is-ready' : ''}`} role="status">
+                    {grabRealSyncDbLoading
+                      ? 'กำลังดึงรายการสินค้าจากฐานข้อมูล...'
+                      : grabRealSyncDbError
+                        ? `โหลด DB ไม่สำเร็จ: ${grabRealSyncDbError}`
+                        : `ฐานข้อมูลปัจจุบัน: ${grabRealSyncDbProducts.length.toLocaleString('th-TH')} รายการ`}
+                  </span>
+                </div>
+
+                <div className="grs-branch-strip" role="group" aria-label="ไฟล์ GRAB จริงที่อัปโหลดแยกสาขา">
+                  {ENGINE_BRANCHES.map(branch => {
+                    const file = grabRealSyncFiles[branch]
+                    const branchCode = branch.toUpperCase()
+                    return (
+                      <div key={branch} className={`grs-branch-card${file ? ' is-loaded' : ''}`}>
+                        <div className="grs-branch-head">
+                          <strong>{branchCode}</strong>
+                          <span className={`gd-pill ${file ? (file.duplicates.length ? 'is-dups' : 'is-clean') : 'is-empty'}`}>
+                            {file ? `${file.presentSkus.size.toLocaleString('th-TH')} SKU` : 'รอไฟล์ CSV'}
+                          </span>
+                          {file && (
+                            <button
+                              type="button"
+                              className="grs-branch-clear"
+                              disabled={grabRealSyncSaving}
+                              aria-label={`ล้างไฟล์สาขา ${branchCode}`}
+                              title={`ล้างไฟล์ ${branchCode}`}
+                              onClick={() => clearGrabRealSyncBranch(branch)}
+                            >
+                              <WorkspaceIcon name="close" />
+                            </button>
+                          )}
+                        </div>
+                        {file ? (
+                          <div className="grs-branch-meta">
+                            <span className="gd-branch-filename" title={file.fileName}>{file.fileName}</span>
+                            <span>
+                              {file.totalRows.toLocaleString('th-TH')} แถว · {file.encoding}
+                              {file.duplicates.length > 0 && ` · ซ้ำ ${file.duplicates.length} SKU`}
+                              {file.skippedBlankSku > 0 && ` · ข้ามไม่มี SKU ${file.skippedBlankSku}`}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="grs-branch-meta">แยกสาขาอัตโนมัติจากคอลัมน์ S (StoreID)</div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {grabRealSyncFileErrors.length > 0 && (
+                  <div className="pe-error grs-alert" role="alert">
+                    <strong>ไฟล์ที่ไม่ผ่านการตรวจสอบ ({grabRealSyncFileErrors.length})</strong>
+                    <ul>
+                      {grabRealSyncFileErrors.map((err, idx) => <li key={idx}>{err}</li>)}
+                    </ul>
+                  </div>
+                )}
+
+                {grabRealSyncSaving && grabRealSyncProgress.total > 0 && (
+                  <div className="grs-progress" role="status">
+                    <div className="grs-progress-head">
+                      <span>{grabRealSyncProgress.label}</span>
+                      <strong>{Math.min(grabRealSyncProgress.current, grabRealSyncProgress.total)} / {grabRealSyncProgress.total}</strong>
+                    </div>
+                    <div className="grs-progress-track">
+                      <div style={{ width: `${Math.min(100, Math.round((grabRealSyncProgress.current / grabRealSyncProgress.total) * 100))}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                {grabRealSyncNotice && (
+                  <div className={grabRealSyncNotice.error ? 'pe-error grs-alert' : 'grs-success-banner'} role={grabRealSyncNotice.error ? 'alert' : 'status'}>
+                    <strong>{grabRealSyncNotice.message}</strong>
+                    {grabRealSyncNotice.failed && grabRealSyncNotice.failed.length > 0 && (
+                      <ul>
+                        {grabRealSyncNotice.failed.slice(0, 15).map((item, idx) => (
+                          <li key={idx}><code>{item.sku}</code> ({item.action}): {item.error}</li>
+                        ))}
+                        {grabRealSyncNotice.failed.length > 15 && <li>และอีก {(grabRealSyncNotice.failed.length - 15).toLocaleString('th-TH')} รายการ</li>}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Tabs */}
+              {plan && (
+                <div className="gd-tabs grs-tabs" role="tablist" aria-label="กลุ่มผลการเปรียบเทียบข้อมูล GRAB จริง">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={grabRealSyncTab === 'new'}
+                    className={grabRealSyncTab === 'new' ? 'is-active' : ''}
+                    onClick={() => { setGrabRealSyncTab('new'); setGrabRealSyncLimit(50) }}
+                  >
+                    สินค้าใหม่ (ยังไม่มีใน DB)
+                    <span className={`gd-tab-count${plan.newItems.length ? ' is-dups' : ''}`}>{plan.newItems.length.toLocaleString('th-TH')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={grabRealSyncTab === 'diff'}
+                    className={grabRealSyncTab === 'diff' ? 'is-active' : ''}
+                    onClick={() => { setGrabRealSyncTab('diff'); setGrabRealSyncLimit(50) }}
+                  >
+                    ข้อมูลไม่ตรงกัน
+                    <span className={`gd-tab-count${plan.diffItems.length ? ' is-dups' : ''}`}>{plan.diffItems.length.toLocaleString('th-TH')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={grabRealSyncTab === 'matched'}
+                    className={grabRealSyncTab === 'matched' ? 'is-active' : ''}
+                    onClick={() => { setGrabRealSyncTab('matched'); setGrabRealSyncLimit(50) }}
+                  >
+                    ตรงกันแล้ว
+                    <span className={`gd-tab-count${plan.matchedItems.length ? ' is-clean' : ''}`}>{plan.matchedItems.length.toLocaleString('th-TH')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={grabRealSyncTab === 'duplicates'}
+                    className={grabRealSyncTab === 'duplicates' ? 'is-active' : ''}
+                    onClick={() => { setGrabRealSyncTab('duplicates'); setGrabRealSyncLimit(50) }}
+                  >
+                    SKU ซ้ำในไฟล์
+                    <span className={`gd-tab-count${plan.duplicates.length ? ' is-error' : ''}`}>{plan.duplicates.length.toLocaleString('th-TH')}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Body */}
+              <div className="pc-modal-body gd-body grs-body">
+                {grabRealSyncBranchCount === 0 ? (
+                  <div className="gd-state-box">
+                    <div className="gd-state-icon"><WorkspaceIcon name="upload" /></div>
+                    <h3>อัปโหลดไฟล์เมนู GRAB จริง (.csv)</h3>
+                    <p>
+                      เลือกไฟล์เมนูที่ส่งออกจาก GRAB ได้ทีละ 1 สาขา (เช่น SRC) หรือเลือกหลายสาขาพร้อมกัน ระบบจะอ่านสาขาจากคอลัมน์ S (<code>StoreID</code>) อัตโนมัติ และเปรียบเทียบกับฐานข้อมูล <code>products</code> ก่อนบันทึก
+                    </p>
+                    <button type="button" className="pc-button pc-button-primary" onClick={() => document.getElementById('grabRealSyncInput')?.click()}>
+                      <WorkspaceIcon name="upload" />เลือกไฟล์ GRAB CSV
+                    </button>
+                  </div>
+                ) : grabRealSyncDbLoading && !plan ? (
+                  <div className="gd-state-box">
+                    <div className="gd-state-icon"><WorkspaceIcon name="clock" /></div>
+                    <h3>กำลังโหลดฐานข้อมูลสินค้าเพื่อเปรียบเทียบ...</h3>
+                    <p>ระบบกำลังดึงรายการสินค้าทั้งหมดในฐานข้อมูลเพื่อตรวจสอบว่าสินค้าใดมีอยู่แล้วหรือข้อมูลไม่ตรงกัน</p>
+                  </div>
+                ) : grabRealSyncDbError && !plan ? (
+                  <div className="gd-state-box">
+                    <div className="gd-state-icon"><WorkspaceIcon name="alert" /></div>
+                    <h3>โหลดฐานข้อมูลสินค้าไม่สำเร็จ</h3>
+                    <p>{grabRealSyncDbError}</p>
+                    <button type="button" className="pc-button pc-button-primary" onClick={() => void loadGrabRealSyncDbProducts()}>
+                      <WorkspaceIcon name="refresh" />ลองโหลด DB ใหม่
+                    </button>
+                  </div>
+                ) : plan && (
+                  <>
+                    {/* Search bar shared across tabs */}
+                    <div className="gd-search-bar grs-search-bar">
+                      <label className="gd-search-input-wrap">
+                        <WorkspaceIcon name="search" />
+                        <input
+                          type="search"
+                          aria-label="ค้นหา SKU ชื่อสินค้า หรือหมวดหมู่"
+                          placeholder="ค้นหา SKU, ชื่อสินค้า หรือหมวดหมู่..."
+                          value={grabRealSyncSearch}
+                          onChange={event => { setGrabRealSyncSearch(event.target.value); setGrabRealSyncLimit(50) }}
+                        />
+                      </label>
+                      {grabRealSyncTab === 'new' && (
+                        <div className="grs-select-actions">
+                          <span className="gd-search-meta">เลือกบันทึก <strong>{selectedNewVisibleCount.toLocaleString('th-TH')}</strong> / {filteredNew.length.toLocaleString('th-TH')} SKU</span>
+                          <button type="button" className="pc-text-button" disabled={!filteredNew.length || selectedNewVisibleCount === filteredNew.length} onClick={() => setGrabRealSyncVisibleSelection('new', newVisibleSkus, true)}>เลือกทั้งหมด</button>
+                          <button type="button" className="pc-text-button" disabled={!selectedNewVisibleCount} onClick={() => setGrabRealSyncVisibleSelection('new', newVisibleSkus, false)}>ยกเลิกทั้งหมด</button>
+                        </div>
+                      )}
+                      {grabRealSyncTab === 'diff' && (
+                        <div className="grs-select-actions">
+                          <span className="gd-search-meta">เลือกอัปเดต <strong>{selectedDiffVisibleCount.toLocaleString('th-TH')}</strong> / {filteredDiff.length.toLocaleString('th-TH')} SKU</span>
+                          <button type="button" className="pc-text-button" disabled={!filteredDiff.length || selectedDiffVisibleCount === filteredDiff.length} onClick={() => setGrabRealSyncVisibleSelection('diff', diffVisibleSkus, true)}>เลือกทั้งหมด</button>
+                          <button type="button" className="pc-text-button" disabled={!selectedDiffVisibleCount} onClick={() => setGrabRealSyncVisibleSelection('diff', diffVisibleSkus, false)}>ยกเลิกทั้งหมด</button>
+                        </div>
+                      )}
+                      {grabRealSyncTab === 'matched' && (
+                        <span className="gd-search-meta">แสดง <strong>{filteredMatched.length.toLocaleString('th-TH')}</strong> รายการที่ตรงกันแล้ว</span>
+                      )}
+                      {grabRealSyncTab === 'duplicates' && (
+                        <span className="gd-search-meta">เลือกแถวแล้ว <strong>{resolvedDuplicateCount.toLocaleString('th-TH')}</strong> / {plan.duplicates.length.toLocaleString('th-TH')} SKU ซ้ำ</span>
+                      )}
+                    </div>
+
+                    {/* TAB: NEW */}
+                    {grabRealSyncTab === 'new' && (
+                      filteredNew.length === 0 ? (
+                        <div className="gd-state-box is-clean">
+                          <div className="gd-state-icon"><WorkspaceIcon name="check" /></div>
+                          <h3>{searchKey ? 'ไม่พบสินค้าใหม่ที่ตรงกับคำค้นหา' : 'ไม่มีสินค้าใหม่ที่ต้องเพิ่ม'}</h3>
+                          <p>{searchKey ? 'ลองล้างคำค้นหาเพื่อดูรายการทั้งหมด' : 'SKU ทั้งหมดในไฟล์มีอยู่ในฐานข้อมูลแล้ว ตรวจสอบความต่างได้ที่แท็บ "ข้อมูลไม่ตรงกัน"'}</p>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="grs-tab-note">สินค้าใหม่จะบันทึกทั้งราคาสาขา (เช่น <code>src_price</code>) และตั้งราคา DB / Cloud (<code>*ราคาสินค้า</code>) เริ่มต้นเท่ากับราคาคอลัมน์ C · ทะเบียนเก็บตรงตามคอลัมน์ J</p>
+                          <div className="grs-table-wrap">
+                            <table className="grs-table">
+                              <thead>
+                                <tr>
+                                  <th className="grs-col-check">เลือก</th>
+                                  <th>SKU</th>
+                                  <th>ชื่อสินค้า (B)</th>
+                                  <th>หมวดหมู่ (D)</th>
+                                  <th>ราคา (C)</th>
+                                  <th>ทะเบียน (J)</th>
+                                  <th>รูป (K)</th>
+                                  <th>สาขา (S)</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {visibleNew.map(item => {
+                                  const checked = !grabRealSyncExcludedNewSet.has(item.sku)
+                                  return (
+                                    <tr key={item.sku} className={!checked ? 'is-unchecked' : ''}>
+                                      <td className="grs-col-check">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`เลือกเพิ่มสินค้าใหม่ ${item.sku}`}
+                                          checked={checked}
+                                          disabled={grabRealSyncSaving}
+                                          onChange={event => toggleGrabRealSyncSkuSelection('new', item.sku, event.target.checked)}
+                                        />
+                                      </td>
+                                      <td><code>{item.sku}</code></td>
+                                      <td><strong>{item.merged.name || '—'}</strong></td>
+                                      <td>{item.merged.category || '—'}</td>
+                                      <td className="grs-num">
+                                        {item.merged.branches.map(branch => (
+                                          <div key={branch}>
+                                            <small>{branch.toUpperCase()}:</small> {item.merged.branchPrices[branch] !== null && item.merged.branchPrices[branch] !== undefined ? formatMoney(item.merged.branchPrices[branch]) : '—'}
+                                          </div>
+                                        ))}
+                                      </td>
+                                      <td className="grs-license-cell">{item.merged.license || <span className="gd-empty-cell">(ว่าง)</span>}</td>
+                                      <td>
+                                        {item.merged.photo ? (
+                                          <a className="grs-photo-link" href={item.merged.photo} target="_blank" rel="noopener noreferrer">ดูรูป</a>
+                                        ) : <span className="gd-empty-cell">(ว่าง)</span>}
+                                      </td>
+                                      <td>
+                                        <div className="grs-branch-badges">
+                                          {item.merged.branches.map(b => <span key={b} className="grs-branch-tag">{b.toUpperCase()}</span>)}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                          {filteredNew.length > grabRealSyncLimit && (
+                            <div className="gd-more-wrap">
+                              <button type="button" className="gc-more" onClick={() => setGrabRealSyncLimit(v => v + 50)}>
+                                แสดงเพิ่มอีก {Math.min(50, filteredNew.length - grabRealSyncLimit).toLocaleString('th-TH')} รายการ · แสดงแล้ว {grabRealSyncLimit.toLocaleString('th-TH')} / {filteredNew.length.toLocaleString('th-TH')}
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )
+                    )}
+
+                    {/* TAB: DIFF */}
+                    {grabRealSyncTab === 'diff' && (
+                      <>
+                        <div className="grs-field-controls">
+                          <div className="grs-field-controls-row">
+                            <span className="grs-controls-title">เลือกฟิลด์ที่จะอัปเดตลง DB:</span>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.name} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, name: e.target.checked }))} />ชื่อสินค้า ({plan.fieldCounts.name})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.category} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, category: e.target.checked }))} />หมวดหมู่ ({plan.fieldCounts.category})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.branchPrice} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, branchPrice: e.target.checked }))} />ราคาสาขา GRAB ({plan.fieldCounts.branchPrice})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.branch} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, branch: e.target.checked }))} />เพิ่มสาขา ({plan.fieldCounts.branch})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.license} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, license: e.target.checked }))} />ทะเบียนสินค้า ({plan.fieldCounts.license})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.photoFillEmpty} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, photoFillEmpty: e.target.checked }))} />เติมรูปเมื่อ DB ว่าง ({plan.fieldCounts.photoFillEmpty})</label>
+                          </div>
+                          <div className="grs-field-controls-row is-protected">
+                            <span className="grs-controls-title">ปกป้องข้อมูลเดิม (ปิดไว้เป็นค่าเริ่มต้น):</span>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.photoOverwrite} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, photoOverwrite: e.target.checked }))} />เขียนทับรูปเดิมใน DB ({plan.fieldCounts.photoOverwrite})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.dbPrice} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, dbPrice: e.target.checked }))} />เขียนทับราคา DB / Cloud ({plan.fieldCounts.dbPrice})</label>
+                          </div>
+                        </div>
+
+                        <div className="grs-field-filters" role="group" aria-label="กรองตามฟิลด์ที่ไม่ตรงกัน">
+                          <button type="button" className={grabRealSyncFieldFilter === 'all' ? 'is-active' : ''} onClick={() => { setGrabRealSyncFieldFilter('all'); setGrabRealSyncLimit(50) }}>ทั้งหมด ({plan.diffItems.length})</button>
+                          {(['branchPrice', 'branch', 'name', 'category', 'license', 'photo', 'dbPrice'] as GrabRealSyncField[]).map(field => (
+                            <button
+                              key={field}
+                              type="button"
+                              className={grabRealSyncFieldFilter === field ? 'is-active' : ''}
+                              onClick={() => { setGrabRealSyncFieldFilter(field); setGrabRealSyncLimit(50) }}
+                            >
+                              {fieldLabels[field]} ({plan.fieldCounts[field]})
+                            </button>
+                          ))}
+                        </div>
+
+                        {filteredDiff.length === 0 ? (
+                          <div className="gd-state-box is-clean">
+                            <div className="gd-state-icon"><WorkspaceIcon name="check" /></div>
+                            <h3>{searchKey || grabRealSyncFieldFilter !== 'all' ? 'ไม่พบรายการที่ตรงกับตัวกรอง' : 'ข้อมูลที่มีอยู่ใน DB ตรงกับไฟล์ GRAB ทุกฟิลด์แล้ว'}</h3>
+                            <p>{searchKey || grabRealSyncFieldFilter !== 'all' ? 'ลองเปลี่ยนตัวกรองฟิลด์หรือล้างคำค้นหา' : 'ไม่พบฟิลด์ที่แตกต่างระหว่างฐานข้อมูลกับไฟล์ GRAB ที่อัปโหลด'}</p>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grs-table-wrap">
+                              <table className="grs-table">
+                                <thead>
+                                  <tr>
+                                    <th className="grs-col-check">เลือก</th>
+                                    <th>SKU / สินค้า</th>
+                                    <th>ความต่าง (ค่าเดิมใน DB → ค่าใน GRAB)</th>
+                                    <th>ผลที่จะบันทึก</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {visibleDiff.map(item => {
+                                    const checked = !grabRealSyncExcludedDiffSet.has(item.sku)
+                                    const patch = buildPatchForDiffItem(item, grabRealSyncFieldOptions)
+                                    const patchKeys = Object.keys(patch)
+                                    return (
+                                      <tr key={item.sku} className={!checked || !patchKeys.length ? 'is-unchecked' : ''}>
+                                        <td className="grs-col-check">
+                                          <input
+                                            type="checkbox"
+                                            aria-label={`เลือกอัปเดต ${item.sku}`}
+                                            checked={checked}
+                                            disabled={grabRealSyncSaving}
+                                            onChange={event => toggleGrabRealSyncSkuSelection('diff', item.sku, event.target.checked)}
+                                          />
+                                        </td>
+                                        <td className="grs-sku-col">
+                                          <code>{item.sku}</code>
+                                          <strong>{item.merged.name || String(item.dbProduct?.['*ชื่อสินค้า (NAME)'] ?? '—')}</strong>
+                                          {item.merged.crossBranchConflicts.length > 0 && (
+                                            <span className="grs-conflict-pill">ค่าต่างกันข้ามสาขาที่อัปโหลด</span>
+                                          )}
+                                        </td>
+                                        <td>
+                                          <div className="grs-diff-list">
+                                            {item.diffs.name && (
+                                              <div className="grs-diff-row">
+                                                <span className="grs-diff-label">ชื่อสินค้า</span>
+                                                <span className="grs-diff-old">{item.diffs.name.dbValue || '(ว่าง)'}</span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">{item.diffs.name.grabValue}</span>
+                                              </div>
+                                            )}
+                                            {item.diffs.category && (
+                                              <div className="grs-diff-row">
+                                                <span className="grs-diff-label">หมวดหมู่</span>
+                                                <span className="grs-diff-old">{item.diffs.category.dbValue || '(ว่าง)'}</span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">{item.diffs.category.grabValue}</span>
+                                              </div>
+                                            )}
+                                            {item.diffs.branch && (
+                                              <div className="grs-diff-row">
+                                                <span className="grs-diff-label">สาขา</span>
+                                                <span className="grs-diff-old">{item.diffs.branch.dbBranches.length ? item.diffs.branch.dbBranches.map(b => b.toUpperCase()).join(', ') : '(ว่าง)'}</span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">{item.diffs.branch.nextBranchValue.toUpperCase()}</span>
+                                              </div>
+                                            )}
+                                            {item.diffs.branchPrices.map(bp => (
+                                              <div key={bp.branch} className="grs-diff-row">
+                                                <span className="grs-diff-label">ราคา {bp.branch.toUpperCase()}</span>
+                                                <span className="grs-diff-old">{bp.dbPrice !== null ? formatMoney(bp.dbPrice) : '(ว่าง)'}</span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">{formatMoney(bp.grabPrice)}</span>
+                                              </div>
+                                            ))}
+                                            {item.diffs.license && (
+                                              <div className="grs-diff-row">
+                                                <span className="grs-diff-label">ทะเบียน</span>
+                                                <span className="grs-diff-old">{item.diffs.license.dbValue || '(ว่าง)'}</span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">{item.diffs.license.grabValue}</span>
+                                              </div>
+                                            )}
+                                            {item.diffs.photo && (
+                                              <div className="grs-diff-row">
+                                                <span className="grs-diff-label">{item.diffs.photo.isOverwrite ? 'รูป (มีเดิมใน DB)' : 'รูป (DB ว่าง)'}</span>
+                                                <span className="grs-diff-old">
+                                                  {item.diffs.photo.dbValue ? (
+                                                    <a className="grs-photo-link" href={item.diffs.photo.dbValue} target="_blank" rel="noopener noreferrer">ลิงก์เดิม</a>
+                                                  ) : '(ว่าง)'}
+                                                </span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">
+                                                  <a className="grs-photo-link" href={item.diffs.photo.grabValue} target="_blank" rel="noopener noreferrer">รูป GRAB</a>
+                                                </span>
+                                              </div>
+                                            )}
+                                            {item.diffs.dbPrice && (
+                                              <div className="grs-diff-row is-subtle">
+                                                <span className="grs-diff-label">ราคา DB/Cloud</span>
+                                                <span className="grs-diff-old">{item.diffs.dbPrice.dbPrice !== null ? formatMoney(item.diffs.dbPrice.dbPrice) : '(ว่าง)'}</span>
+                                                <span className="grs-diff-arrow">→</span>
+                                                <span className="grs-diff-new">{formatMoney(item.diffs.dbPrice.grabPrice)}</span>
+                                              </div>
+                                            )}
+                                          </div>
+                                        </td>
+                                        <td>
+                                          {!checked ? (
+                                            <span className="gd-pill is-empty">ไม่เลือก</span>
+                                          ) : patchKeys.length > 0 ? (
+                                            <span className="gd-pill is-clean">อัปเดต {patchKeys.length} ฟิลด์</span>
+                                          ) : (
+                                            <span className="gd-pill is-empty" title="ฟิลด์ที่ต่างถูกปิดการเขียนทับอยู่ด้านบน">ป้องกันไว้ (ไม่ทับ)</span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                            {filteredDiff.length > grabRealSyncLimit && (
+                              <div className="gd-more-wrap">
+                                <button type="button" className="gc-more" onClick={() => setGrabRealSyncLimit(v => v + 50)}>
+                                  แสดงเพิ่มอีก {Math.min(50, filteredDiff.length - grabRealSyncLimit).toLocaleString('th-TH')} รายการ · แสดงแล้ว {grabRealSyncLimit.toLocaleString('th-TH')} / {filteredDiff.length.toLocaleString('th-TH')}
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {/* TAB: MATCHED */}
+                    {grabRealSyncTab === 'matched' && (
+                      filteredMatched.length === 0 ? (
+                        <div className="gd-state-box">
+                          <div className="gd-state-icon"><WorkspaceIcon name="search" /></div>
+                          <h3>{searchKey ? 'ไม่พบรายการที่ตรงกับคำค้นหา' : 'ยังไม่มีรายการที่ตรงกันครบทุกฟิลด์'}</h3>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grs-table-wrap">
+                            <table className="grs-table">
+                              <thead>
+                                <tr>
+                                  <th>SKU</th>
+                                  <th>ชื่อสินค้า</th>
+                                  <th>หมวดหมู่</th>
+                                  <th>ราคา GRAB</th>
+                                  <th>ทะเบียน</th>
+                                  <th>สาขา</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {visibleMatched.map(item => (
+                                  <tr key={item.sku}>
+                                    <td><code>{item.sku}</code></td>
+                                    <td>{item.merged.name || '—'}</td>
+                                    <td>{item.merged.category || '—'}</td>
+                                    <td className="grs-num">
+                                      {item.merged.branches.map(branch => (
+                                        <div key={branch}><small>{branch.toUpperCase()}:</small> {item.merged.branchPrices[branch] !== null && item.merged.branchPrices[branch] !== undefined ? formatMoney(item.merged.branchPrices[branch]) : '—'}</div>
+                                      ))}
+                                    </td>
+                                    <td className="grs-license-cell">{item.merged.license || <span className="gd-empty-cell">(ว่าง)</span>}</td>
+                                    <td>
+                                      <div className="grs-branch-badges">
+                                        {item.merged.branches.map(b => <span key={b} className="grs-branch-tag">{b.toUpperCase()}</span>)}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                          {filteredMatched.length > grabRealSyncLimit && (
+                            <div className="gd-more-wrap">
+                              <button type="button" className="gc-more" onClick={() => setGrabRealSyncLimit(v => v + 50)}>
+                                แสดงเพิ่มอีก {Math.min(50, filteredMatched.length - grabRealSyncLimit).toLocaleString('th-TH')} รายการ · แสดงแล้ว {grabRealSyncLimit.toLocaleString('th-TH')} / {filteredMatched.length.toLocaleString('th-TH')}
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )
+                    )}
+
+                    {/* TAB: DUPLICATES */}
+                    {grabRealSyncTab === 'duplicates' && (
+                      filteredDuplicates.length === 0 ? (
+                        <div className="gd-state-box is-clean">
+                          <div className="gd-state-icon"><WorkspaceIcon name="check" /></div>
+                          <h3>{searchKey ? 'ไม่พบ SKU ซ้ำที่ตรงกับคำค้นหา' : 'ไม่พบ SKU ซ้ำในไฟล์ที่อัปโหลด'}</h3>
+                          <p>{searchKey ? 'ลองล้างคำค้นหา' : 'ทุกแถวในไฟล์มีรหัส SKU ไม่ซ้ำกัน'}</p>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="grs-tab-note">SKU ซ้ำภายในไฟล์เดียวกันจะถูก <strong>ข้ามเป็นค่าเริ่มต้น</strong> เพื่อป้องกันเขียนทับราคาผิดพลาด หากต้องการนำเข้าให้เลือกแถวที่ถูกต้องด้านล่าง แล้วรายการจะเข้าไปรวมในแท็บ สินค้าใหม่ / ข้อมูลไม่ตรงกัน ทันที</p>
+                          <div className="grs-dup-list">
+                            {visibleDuplicates.map(group => {
+                              const currentChoice = grabRealSyncDuplicateChoices[group.key] ?? 'skip'
+                              return (
+                                <article key={group.key} className={`grs-dup-card${group.hasPriceDiff ? ' has-price-diff' : ''}`}>
+                                  <header className="grs-dup-head">
+                                    <div>
+                                      <span className="grs-branch-tag">{group.branch.toUpperCase()}</span>
+                                      <code>{group.sku}</code>
+                                      <span className="gd-pill is-dups">ซ้ำ {group.rows.length} แถว</span>
+                                      {group.hasPriceDiff && <span className="gd-pill is-error">ราคาไม่เท่ากัน</span>}
+                                    </div>
+                                    <label className="grs-dup-skip">
+                                      <input
+                                        type="radio"
+                                        name={`grs-dup-${group.key}`}
+                                        checked={currentChoice === 'skip'}
+                                        disabled={grabRealSyncSaving}
+                                        onChange={() => setGrabRealSyncDuplicateChoices(prev => ({ ...prev, [group.key]: 'skip' }))}
+                                      />
+                                      ข้ามรายการนี้ (ค่าเริ่มต้น)
+                                    </label>
+                                  </header>
+                                  <div className="grs-table-wrap">
+                                    <table className="grs-table">
+                                      <thead>
+                                        <tr>
+                                          <th className="grs-col-check">ใช้แถวนี้</th>
+                                          <th>แถว</th>
+                                          <th>ชื่อสินค้า (B)</th>
+                                          <th>ราคา (C)</th>
+                                          <th>หมวดหมู่ (D)</th>
+                                          <th>ทะเบียน (J)</th>
+                                          <th>รูป (K)</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {group.rows.map(row => (
+                                          <tr key={row.rowNumber} className={currentChoice === row.rowNumber ? 'is-picked' : ''}>
+                                            <td className="grs-col-check">
+                                              <input
+                                                type="radio"
+                                                name={`grs-dup-${group.key}`}
+                                                aria-label={`เลือกแถวที่ ${row.rowNumber} สำหรับ SKU ${group.sku}`}
+                                                checked={currentChoice === row.rowNumber}
+                                                disabled={grabRealSyncSaving}
+                                                onChange={() => setGrabRealSyncDuplicateChoices(prev => ({ ...prev, [group.key]: row.rowNumber }))}
+                                              />
+                                            </td>
+                                            <td><code>#{row.rowNumber}</code></td>
+                                            <td>{row.name || '—'}</td>
+                                            <td className="grs-num"><strong>{row.price !== null ? formatMoney(row.price) : (row.rawPrice || '—')}</strong></td>
+                                            <td>{row.category || '—'}</td>
+                                            <td className="grs-license-cell">{row.license || <span className="gd-empty-cell">(ว่าง)</span>}</td>
+                                            <td>
+                                              {row.photo ? (
+                                                <a className="grs-photo-link" href={row.photo} target="_blank" rel="noopener noreferrer">ดูรูป</a>
+                                              ) : <span className="gd-empty-cell">(ว่าง)</span>}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </article>
+                              )
+                            })}
+                          </div>
+                          {filteredDuplicates.length > grabRealSyncLimit && (
+                            <div className="gd-more-wrap">
+                              <button type="button" className="gc-more" onClick={() => setGrabRealSyncLimit(v => v + 50)}>
+                                แสดงเพิ่มอีก {Math.min(50, filteredDuplicates.length - grabRealSyncLimit).toLocaleString('th-TH')} กลุ่ม
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Optional Full Branch Sync bar */}
+              {plan && totalAbsentCount > 0 && (
+                <div className={`grs-fullsync-bar${grabRealSyncFullSync ? ' is-enabled' : ''}`}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={grabRealSyncFullSync}
+                      disabled={grabRealSyncSaving}
+                      onChange={event => setGrabRealSyncFullSync(event.target.checked)}
+                    />
+                    <span>
+                      <strong>ถอนสาขาออกจาก SKU ที่ไม่อยู่ในไฟล์ (Full Sync)</strong>
+                      <small>
+                        ค่าเริ่มต้นปิดไว้เพื่อความปลอดภัย · พบ SKU ที่ไม่อยู่ในไฟล์:{' '}
+                        {plan.uploadedBranches
+                          .filter(branch => (plan.absentByBranch[branch]?.length ?? 0) > 0)
+                          .map(branch => `${branch.toUpperCase()} ${(plan.absentByBranch[branch]?.length ?? 0).toLocaleString('th-TH')} รายการ`)
+                          .join(' · ')}
+                      </small>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <footer className="pc-modal-footer grs-footer">
+                <div className="grs-footer-left">
+                  {plan && (
+                    <button type="button" className="pc-button" disabled={grabRealSyncSaving} onClick={() => void exportGrabRealSyncReport()}>
+                      <WorkspaceIcon name="download" />Export รายงาน Diff (.xlsx)
+                    </button>
+                  )}
+                  {(grabRealSyncBranchCount > 0 || grabRealSyncFileErrors.length > 0) && (
+                    <button type="button" className="pc-text-button" disabled={grabRealSyncSaving} onClick={clearAllGrabRealSync}>
+                      ล้างไฟล์ทั้งหมด
+                    </button>
+                  )}
+                </div>
+                <div className="grs-footer-right">
+                  <button type="button" className="pc-button" disabled={grabRealSyncSaving} onClick={closeGrabRealSyncModal}>ปิด</button>
+                  <button
+                    type="button"
+                    className="pc-button pc-button-primary"
+                    disabled={!plan || !summary || totalWriteOps === 0 || grabRealSyncSaving || grabRealSyncDbLoading || Boolean(grabRealSyncDbError)}
+                    onClick={() => void confirmGrabRealSyncSave()}
+                  >
+                    <WorkspaceIcon name="check" />
+                    {grabRealSyncSaving
+                      ? 'กำลังบันทึก...'
+                      : saveLabelParts.length
+                        ? `ยืนยันบันทึก (${saveLabelParts.join(' · ')})`
+                        : 'ไม่มีรายการที่จะบันทึก'}
+                  </button>
+                </div>
+              </footer>
+            </div>
+          </StudioModal>
+        )
+      })()}
+
 
       {/* GRAB Menu Duplicate Check Modal (Price Checking only; CSV check in browser, PENDING Add requires auth) */}
       {showGrabDuplicateModal && (() => {

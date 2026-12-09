@@ -1,6 +1,6 @@
 # Tools / Studio Cards
 
-The live เครื่องมือทั้งหมด view uses design 01 from the preview gallery. Four white cards group the existing 14 tool actions, with the collapsible GRAB CSV MANAGER below them. The product table and inspector remain hidden in this view.
+The live เครื่องมือทั้งหมด view uses design 01 from the preview gallery. Four white cards group the existing 15 tool actions, with the collapsible GRAB CSV MANAGER below them. The product table and inspector remain hidden in this view.
 
 GRAB CSV MANAGER shares the `pc-tool-card` container and heading styles with those four cards: white background, border, corner radius, padding, accent heading and outline icon. Its file count uses the same count style. The full-width card below the tool groups retains its expand/collapse control and existing upload, review and export actions.
 

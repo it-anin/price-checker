@@ -19,6 +19,8 @@ function loadRoute(products, options = {}) {
       select(columns) { state.reads.push(columns); return this },
       update(value) { patch = value; return this },
       eq(column, value) { assert.equal(column, `"${skuColumn}"`); sku = value; return this },
+      order() { return this },
+      async range(from, to) { return { data: [...state.products.values()].slice(from, to + 1) } },
       async limit() { return { data: [...state.products.values()] } },
       async in(column, skus) { assert.equal(column, `"${skuColumn}"`); return { data: skus.flatMap(value => state.products.has(value) ? [state.products.get(value)] : []) } },
       async maybeSingle() {
@@ -60,10 +62,13 @@ function loadStatsRoute(products, options = {}) {
   const queries = []
   const supabase = { from(table) {
     assert.equal(table, 'products')
-    const query = { columns: null, notNull: false, order: null, limit: null }
+    const query = { columns: null, notNull: false, order: null, limit: null, range: null }
     queries.push(query)
     const result = () => {
-      if (query.columns === 'หมวดหมู่สินค้า (CATEGORIES)' || query.columns === '"หมวดหมู่สินค้า (CATEGORIES)"') return { data: products }
+      if (query.columns === 'หมวดหมู่สินค้า (CATEGORIES)' || query.columns === '"หมวดหมู่สินค้า (CATEGORIES)"') {
+        const sliced = query.range ? products.slice(query.range[0], query.range[1] + 1) : products
+        return { data: sliced }
+      }
       if (options.latestError) return { data: null, error: { message: 'column does not exist' } }
       const saved = products.filter(row => row.new_promaxx_updated_at).sort((a, b) => Date.parse(b.new_promaxx_updated_at) - Date.parse(a.new_promaxx_updated_at))
       return { data: saved.slice(0, query.limit ?? saved.length).map(row => ({ new_promaxx_updated_at: row.new_promaxx_updated_at })), error: null }
@@ -72,7 +77,8 @@ function loadStatsRoute(products, options = {}) {
       select(columns) { query.columns = columns.replace(/^"|"$/g, ''); return chain },
       not(column, operator, value) { query.notNull = column === 'new_promaxx_updated_at' && operator === 'is' && value === null; return chain },
       eq() { return chain },
-      order(column, { ascending }) { query.order = [column, ascending]; return chain },
+      order(column, opts = {}) { query.order = [column, opts.ascending]; return chain },
+      range(from, to) { query.range = [from, to]; return chain },
       limit(count) { query.limit = count; return chain },
       then(resolve, reject) { return Promise.resolve(result()).then(resolve, reject) },
     }

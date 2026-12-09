@@ -93,8 +93,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ success: true, products: missing })
   }
 
-  let q = supabase.from('products').select(PRODUCT_COLUMNS)
-
   if (q_param) {
     const { data: skuData, error: skuError } = await supabase
       .from('products')
@@ -119,16 +117,224 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({ success: true, products: aggregateProducts(merged) })
   }
-  else if (sku) q = q.ilike('"รหัสสินค้า (SKU NUMBER)"', `%${sku}%`)
-  if (sheet) q = q.eq('"หมวดหมู่สินค้า (CATEGORIES)"', sheet)
-  if (skus) q = q.in('"รหัสสินค้า (SKU NUMBER)"', skus.split(','))
+  const all: Record<string, unknown>[] = []
+  for (let from = 0; ; from += 1000) {
+    let pageQuery = supabase.from('products').select(PRODUCT_COLUMNS)
+    if (sku) pageQuery = pageQuery.ilike('"รหัสสินค้า (SKU NUMBER)"', `%${sku}%`)
+    if (sheet) pageQuery = pageQuery.eq('"หมวดหมู่สินค้า (CATEGORIES)"', sheet)
+    if (skus) pageQuery = pageQuery.in('"รหัสสินค้า (SKU NUMBER)"', skus.split(','))
+    const { data, error } = await pageQuery.order('"รหัสสินค้า (SKU NUMBER)"').range(from, from + 999)
+    if (error) return NextResponse.json({ success: false, error: error.message })
+    all.push(...((data || []) as unknown as Record<string, unknown>[]))
+    if (!data || data.length < 1000) break
+  }
+  return NextResponse.json({ success: true, products: aggregateProducts(all) })
+}
 
-  const { data, error } = await q.limit(2000)
-  if (error) return NextResponse.json({ success: false, error: error.message })
-  return NextResponse.json({ success: true, products: aggregateProducts(data || []) })}
+const GRAB_SYNC_INSERT_KEYS = new Set([
+  'รหัสสินค้า (SKU NUMBER)',
+  '*ชื่อสินค้า (NAME)',
+  'ประเภทสินค้า',
+  '*เลขที่ใบอนุญาตโฆษณา',
+  '*ราคาสินค้า',
+  '*รูปภาพสินค้า',
+  'หมวดหมู่สินค้า (CATEGORIES)',
+  'branch',
+  'src_price',
+  'kkl_price',
+  'sss_price',
+])
+
+const GRAB_SYNC_UPDATE_KEYS = new Set([
+  '*ชื่อสินค้า (NAME)',
+  '*เลขที่ใบอนุญาตโฆษณา',
+  '*ราคาสินค้า',
+  '*รูปภาพสินค้า',
+  'หมวดหมู่สินค้า (CATEGORIES)',
+  'branch',
+  'src_price',
+  'kkl_price',
+  'sss_price',
+])
+
+const GRAB_SYNC_PRICE_KEYS = new Set(['*ราคาสินค้า', 'src_price', 'kkl_price', 'sss_price'])
+
+function sanitizeGrabSyncFields(raw: unknown, allowedKeys: Set<string>): { value?: Record<string, unknown>; error?: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Invalid record payload' }
+  const out: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!allowedKeys.has(key)) return { error: `Field "${key}" is not allowed` }
+    if (GRAB_SYNC_PRICE_KEYS.has(key)) {
+      if (val === null || val === undefined) {
+        out[key] = null
+      } else if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        out[key] = val
+      } else {
+        return { error: `Invalid price for "${key}"` }
+      }
+    } else if (val === null || val === undefined) {
+      out[key] = key === 'branch' ? null : ''
+    } else if (typeof val === 'string') {
+      out[key] = val
+    } else {
+      return { error: `Invalid value for "${key}"` }
+    }
+  }
+  return { value: out }
+}
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
+
+  if (body?.syncGrabRealCatalog === true) {
+    const inserts: unknown[] = Array.isArray(body.inserts) ? body.inserts : []
+    const updates: unknown[] = Array.isArray(body.updates) ? body.updates : []
+    const removeBranches: unknown[] = Array.isArray(body.removeBranches) ? body.removeBranches : []
+
+    if ((body.inserts !== undefined && !Array.isArray(body.inserts))
+      || (body.updates !== undefined && !Array.isArray(body.updates))
+      || (body.removeBranches !== undefined && !Array.isArray(body.removeBranches))) {
+      return NextResponse.json({ success: false, error: 'Invalid syncGrabRealCatalog payload' }, { status: 400 })
+    }
+
+    const sanitizedInserts: Record<string, unknown>[] = []
+    for (const item of inserts) {
+      const checked = sanitizeGrabSyncFields(item, GRAB_SYNC_INSERT_KEYS)
+      if (checked.error || !checked.value) return NextResponse.json({ success: false, error: checked.error ?? 'Invalid insert' }, { status: 400 })
+      const skuVal = String(checked.value['รหัสสินค้า (SKU NUMBER)'] ?? '').trim()
+      if (!skuVal) return NextResponse.json({ success: false, error: 'Insert row requires SKU' }, { status: 400 })
+      checked.value['รหัสสินค้า (SKU NUMBER)'] = skuVal
+      sanitizedInserts.push(checked.value)
+    }
+
+    const sanitizedUpdates: Array<{ sku: string; patch: Record<string, unknown> }> = []
+    for (const item of updates) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return NextResponse.json({ success: false, error: 'Invalid update entry' }, { status: 400 })
+      }
+      const entry = item as Record<string, unknown>
+      const skuVal = String(entry.sku ?? '').trim()
+      if (!skuVal) return NextResponse.json({ success: false, error: 'Update entry requires SKU' }, { status: 400 })
+      const checked = sanitizeGrabSyncFields(entry.patch, GRAB_SYNC_UPDATE_KEYS)
+      if (checked.error || !checked.value || !Object.keys(checked.value).length) {
+        return NextResponse.json({ success: false, error: checked.error ?? `Empty patch for SKU ${skuVal}` }, { status: 400 })
+      }
+      sanitizedUpdates.push({ sku: skuVal, patch: checked.value })
+    }
+
+    const sanitizedRemoves: Array<{ branch: (typeof BRANCH_KEYS)[number]; skus: string[] }> = []
+    let totalRemoveSkus = 0
+    for (const item of removeBranches) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return NextResponse.json({ success: false, error: 'Invalid removeBranches entry' }, { status: 400 })
+      }
+      const entry = item as Record<string, unknown>
+      const branch = normalizeBranchName(entry.branch)
+      if (!BRANCH_KEYS.includes(branch as (typeof BRANCH_KEYS)[number]) || !Array.isArray(entry.skus)) {
+        return NextResponse.json({ success: false, error: 'Invalid branch or skus in removeBranches' }, { status: 400 })
+      }
+      const cleanSkus = [...new Set(entry.skus.map(s => String(s ?? '').trim()).filter(Boolean))]
+      if (cleanSkus.length) {
+        totalRemoveSkus += cleanSkus.length
+        sanitizedRemoves.push({ branch: branch as (typeof BRANCH_KEYS)[number], skus: cleanSkus })
+      }
+    }
+
+    const totalOps = sanitizedInserts.length + sanitizedUpdates.length + totalRemoveSkus
+    if (totalOps === 0 || totalOps > 300) {
+      return NextResponse.json({ success: false, error: 'syncGrabRealCatalog requires 1–300 operations per request' }, { status: 400 })
+    }
+
+    const skuColumn = '"รหัสสินค้า (SKU NUMBER)"'
+    const PARALLEL = 10
+    let inserted = 0
+    let updated = 0
+    let removedBranchCount = 0
+    const failed: Array<{ sku: string; action: 'insert' | 'update' | 'removeBranch'; error: string }> = []
+
+    for (let offset = 0; offset < sanitizedInserts.length; offset += PARALLEL) {
+      const batch = sanitizedInserts.slice(offset, offset + PARALLEL)
+      const results = await Promise.all(batch.map(async row => {
+        const skuVal = String(row['รหัสสินค้า (SKU NUMBER)'])
+        const { data, error } = await supabase.from('products').insert(row).select(skuColumn).maybeSingle()
+        if (error) return { ok: false as const, sku: skuVal, error: error.message }
+        if (!data) return { ok: false as const, sku: skuVal, error: `SKU ${skuVal} was not inserted` }
+        return { ok: true as const, sku: skuVal }
+      }))
+      for (const r of results) {
+        if (r.ok) inserted++
+        else failed.push({ sku: r.sku, action: 'insert', error: r.error })
+      }
+    }
+
+    for (let offset = 0; offset < sanitizedUpdates.length; offset += PARALLEL) {
+      const batch = sanitizedUpdates.slice(offset, offset + PARALLEL)
+      const results = await Promise.all(batch.map(async ({ sku: skuVal, patch }) => {
+        const { data, error } = await supabase.from('products').update(patch).eq(skuColumn, skuVal).select(skuColumn).maybeSingle()
+        if (error) return { ok: false as const, sku: skuVal, error: error.message }
+        if (!data) return { ok: false as const, sku: skuVal, error: `SKU ${skuVal} was not updated` }
+        return { ok: true as const, sku: skuVal }
+      }))
+      for (const r of results) {
+        if (r.ok) updated++
+        else failed.push({ sku: r.sku, action: 'update', error: r.error })
+      }
+    }
+
+    for (const { branch, skus: targetSkus } of sanitizedRemoves) {
+      const { data: currentRows, error: fetchError } = await supabase
+        .from('products')
+        .select(`${skuColumn}, branch`)
+        .in(skuColumn, targetSkus)
+      if (fetchError) {
+        failed.push({ sku: targetSkus[0], action: 'removeBranch', error: fetchError.message })
+        continue
+      }
+      const currentMap = new Map<string, string[]>()
+      for (const row of currentRows || []) {
+        const skuVal = String(row['รหัสสินค้า (SKU NUMBER)'] ?? '').trim()
+        if (skuVal) currentMap.set(skuVal, parseBranches(row.branch).map(normalizeBranchName))
+      }
+      const priceCol = `${branch}_price`
+      for (let offset = 0; offset < targetSkus.length; offset += PARALLEL) {
+        const batch = targetSkus.slice(offset, offset + PARALLEL)
+        const results = await Promise.all(batch.map(async skuVal => {
+          const existing = currentMap.get(skuVal)
+          if (!existing || !existing.includes(branch)) return { ok: true as const, changed: false, sku: skuVal }
+          const remaining = existing.filter(b => b !== branch).sort().join(',')
+          const { data, error } = await supabase
+            .from('products')
+            .update({ branch: remaining || null, [priceCol]: null })
+            .eq(skuColumn, skuVal)
+            .select(skuColumn)
+            .maybeSingle()
+          if (error) return { ok: false as const, changed: false, sku: skuVal, error: error.message }
+          if (!data) return { ok: false as const, changed: false, sku: skuVal, error: `SKU ${skuVal} was not updated` }
+          return { ok: true as const, changed: true, sku: skuVal }
+        }))
+        for (const r of results) {
+          if (!r.ok) failed.push({ sku: r.sku, action: 'removeBranch', error: r.error })
+          else if (r.changed) removedBranchCount++
+        }
+      }
+    }
+
+    if (failed.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          inserted,
+          updated,
+          removedBranchCount,
+          failed,
+          error: `บันทึกไม่สำเร็จ ${failed.length} รายการ: ${failed.slice(0, 5).map(f => `${f.sku} (${f.error})`).join(', ')}`,
+        },
+        { status: 503 },
+      )
+    }
+
+    return NextResponse.json({ success: true, inserted, updated, removedBranchCount })
+  }
 
   if (body?.updateNewPromaxxPrice === true) {
     const priceMap: unknown = body.priceMap

@@ -5,17 +5,21 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const branch = searchParams.get('branch')
 
-  let q = supabase.from('products').select('"หมวดหมู่สินค้า (CATEGORIES)"')
-  if (branch && branch !== 'all') {
-    q = q.eq('branch', branch)
+  const data: Array<Record<string, unknown>> = []
+  for (let from = 0; ; from += 1000) {
+    let q = supabase.from('products').select('"หมวดหมู่สินค้า (CATEGORIES)"')
+    if (branch && branch !== 'all') {
+      q = q.eq('branch', branch)
+    }
+    const { data: page, error } = await q.order('"รหัสสินค้า (SKU NUMBER)"').range(from, from + 999)
+    if (error) return NextResponse.json({ success: false, error: error.message })
+    data.push(...((page || []) as unknown as Array<Record<string, unknown>>))
+    if (!page || page.length < 1000) break
   }
 
-  const { data, error } = await q
-  if (error) return NextResponse.json({ success: false, error: error.message })
-
   const categoryCount: Record<string, number> = {}
-  data.forEach((p: any) => {
-    const cat = p['หมวดหมู่สินค้า (CATEGORIES)'] || 'ไม่ระบุ'
+  data.forEach(p => {
+    const cat = String(p['หมวดหมู่สินค้า (CATEGORIES)'] || 'ไม่ระบุ')
     categoryCount[cat] = (categoryCount[cat] || 0) + 1
   })
 
