@@ -4873,10 +4873,13 @@ async function confirmUpdatePrices() {
         const matchedList = promaxxResults.filter((r: any) => !r.notFound && r.matched)
         const notFoundList = promaxxResults.filter((r: any) => r.notFound)
         return (
-          <StudioModal label="ผลตรวจสอบ Promaxx (R05.103) vs DB" width={1000} onClose={() => setShowPromaxxModal(false)}>
+          <StudioModal label="ผลตรวจสอบราคาขาย Promaxx (R05.103) เทียบกับ DB" width={1000} onClose={() => setShowPromaxxModal(false)}>
             <div className="pc-modal-panel">
               <header className="pc-modal-header">
-                <h2><WorkspaceIcon name="tag" />ผลตรวจสอบ Promaxx (R05.103) vs DB</h2>
+                <div>
+                  <h2><WorkspaceIcon name="tag" />ผลตรวจสอบราคาขาย Promaxx (R05.103) เทียบกับ DB</h2>
+                  <span>บันทึกราคาขาย Promaxx ล่าสุดขึ้น DB</span>
+                </div>
                 <button onClick={() => setShowPromaxxModal(false)} className="pc-modal-close" aria-label="ปิดหน้าต่าง"><WorkspaceIcon name="close" /></button>
               </header>
               {/* Progress bar */}
