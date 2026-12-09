@@ -128,7 +128,7 @@ export async function GET(req: NextRequest) {
     all.push(...((data || []) as unknown as Record<string, unknown>[]))
     if (!data || data.length < 1000) break
   }
-  return NextResponse.json({ success: true, products: aggregateProducts(all) })
+  return NextResponse.json({ success: true, products: aggregateProducts(all) }, { headers: { 'Cache-Control': 'no-store' } })
 }
 
 const GRAB_SYNC_INSERT_KEYS = new Set([

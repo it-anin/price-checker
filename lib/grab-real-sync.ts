@@ -14,10 +14,9 @@ export interface GrabRealSyncFieldOptions {
   category: boolean
   license: boolean
   photoFillEmpty: boolean
-  photoOverwrite: boolean
   branch: boolean
   branchPrice: boolean
-  dbPrice: boolean
+  dbPriceFillEmpty: boolean
 }
 
 export const DEFAULT_GRAB_REAL_SYNC_FIELD_OPTIONS: GrabRealSyncFieldOptions = {
@@ -25,10 +24,9 @@ export const DEFAULT_GRAB_REAL_SYNC_FIELD_OPTIONS: GrabRealSyncFieldOptions = {
   category: true,
   license: true,
   photoFillEmpty: true,
-  photoOverwrite: false,
   branch: true,
   branchPrice: true,
-  dbPrice: false,
+  dbPriceFillEmpty: true,
 }
 
 export interface GrabRealParsedRow {
@@ -79,7 +77,7 @@ export interface GrabRealMergedSku {
   branches: EngineBranch[]
   branchPrices: Partial<Record<EngineBranch, number | null>>
   sourceRows: Partial<Record<EngineBranch, GrabRealParsedRow>>
-  crossBranchConflicts: Array<{ field: 'name' | 'category' | 'license' | 'photo'; values: Partial<Record<EngineBranch, string>> }>
+  crossBranchConflicts: Array<{ field: 'name' | 'category' | 'license'; values: Partial<Record<EngineBranch, string>> }>
 }
 
 export interface GrabRealFieldDiff<T = string> {
@@ -97,10 +95,10 @@ export interface GrabRealDiffDetails {
   name?: GrabRealFieldDiff<string>
   category?: GrabRealFieldDiff<string>
   license?: GrabRealFieldDiff<string>
-  photo?: GrabRealFieldDiff<string> & { isFillEmpty: boolean; isOverwrite: boolean }
+  photo?: GrabRealFieldDiff<string>
   branch?: { dbBranches: string[]; missingBranches: EngineBranch[]; nextBranchValue: string }
   branchPrices: GrabRealBranchPriceDiff[]
-  dbPrice?: { dbPrice: number | null; grabPrice: number }
+  dbPrice?: { dbPrice: null; grabPrice: number }
 }
 
 export interface GrabRealPlanItem {
@@ -127,7 +125,7 @@ export interface GrabRealSyncPlan {
   matchedItems: GrabRealPlanItem[]
   duplicates: GrabRealDuplicateGroup[]
   absentByBranch: Partial<Record<EngineBranch, GrabRealAbsentItem[]>>
-  fieldCounts: Record<GrabRealSyncField, number> & { photoFillEmpty: number; photoOverwrite: number }
+  fieldCounts: Record<GrabRealSyncField, number>
 }
 
 export interface GrabRealInsertRow {
@@ -462,7 +460,7 @@ export function buildGrabRealSyncPlan(
   // Record cross-branch metadata conflicts when multiple branch files carry different values for the same SKU.
   for (const merged of mergedBySku.values()) {
     if (merged.branches.length < 2) continue
-    const metaFields: Array<'name' | 'category' | 'license' | 'photo'> = ['name', 'category', 'license', 'photo']
+    const metaFields: Array<'name' | 'category' | 'license'> = ['name', 'category', 'license']
     for (const field of metaFields) {
       const values: Partial<Record<EngineBranch, string>> = {}
       const uniqueNonEmpty = new Set<string>()
@@ -488,8 +486,6 @@ export function buildGrabRealSyncPlan(
     branch: 0,
     branchPrice: 0,
     dbPrice: 0,
-    photoFillEmpty: 0,
-    photoOverwrite: 0,
   }
 
   const sortedSkus = [...mergedBySku.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
@@ -535,14 +531,11 @@ export function buildGrabRealSyncPlan(
       diffFields.push('license')
       fieldCounts.license++
     }
-    if (merged.photo && merged.photo !== dbPhoto) {
-      const isFillEmpty = dbPhoto === ''
-      const isOverwrite = dbPhoto !== ''
-      diffs.photo = { dbValue: dbPhoto, grabValue: merged.photo, isFillEmpty, isOverwrite }
+    // Fill photo only when DB has no photo yet; existing DB photos (Drive or another branch's Grab photo) are preserved and not flagged.
+    if (dbPhoto === '' && merged.photo !== '') {
+      diffs.photo = { dbValue: '', grabValue: merged.photo }
       diffFields.push('photo')
       fieldCounts.photo++
-      if (isFillEmpty) fieldCounts.photoFillEmpty++
-      if (isOverwrite) fieldCounts.photoOverwrite++
     }
 
     const missingBranches = merged.branches.filter(branch => !dbBranches.includes(branch))
@@ -566,8 +559,9 @@ export function buildGrabRealSyncPlan(
       fieldCounts.branchPrice++
     }
 
-    if (merged.defaultPrice !== null && pricesDifferInCents(dbBasePrice, merged.defaultPrice)) {
-      diffs.dbPrice = { dbPrice: dbBasePrice, grabPrice: merged.defaultPrice }
+    // Fill shared DB / Cloud base price only when DB is empty (null); existing DB prices are never overwritten across branches.
+    if (dbBasePrice === null && merged.defaultPrice !== null) {
+      diffs.dbPrice = { dbPrice: null, grabPrice: merged.defaultPrice }
       diffFields.push('dbPrice')
       fieldCounts.dbPrice++
     }
@@ -624,17 +618,14 @@ export function buildPatchForDiffItem(
   if (fields.name && item.diffs.name) patch['*ชื่อสินค้า (NAME)'] = item.diffs.name.grabValue
   if (fields.category && item.diffs.category) patch['หมวดหมู่สินค้า (CATEGORIES)'] = item.diffs.category.grabValue
   if (fields.license && item.diffs.license) patch['*เลขที่ใบอนุญาตโฆษณา'] = item.diffs.license.grabValue
-  if (item.diffs.photo) {
-    if (item.diffs.photo.isFillEmpty && fields.photoFillEmpty) patch['*รูปภาพสินค้า'] = item.diffs.photo.grabValue
-    else if (item.diffs.photo.isOverwrite && fields.photoOverwrite) patch['*รูปภาพสินค้า'] = item.diffs.photo.grabValue
-  }
+  if (fields.photoFillEmpty && item.diffs.photo) patch['*รูปภาพสินค้า'] = item.diffs.photo.grabValue
   if (fields.branch && item.diffs.branch) patch.branch = item.diffs.branch.nextBranchValue
   if (fields.branchPrice && item.diffs.branchPrices.length) {
     for (const bp of item.diffs.branchPrices) {
       patch[`${bp.branch}_price`] = bp.grabPrice
     }
   }
-  if (fields.dbPrice && item.diffs.dbPrice) patch['*ราคาสินค้า'] = item.diffs.dbPrice.grabPrice
+  if (fields.dbPriceFillEmpty && item.diffs.dbPrice) patch['*ราคาสินค้า'] = item.diffs.dbPrice.grabPrice
   return patch
 }
 

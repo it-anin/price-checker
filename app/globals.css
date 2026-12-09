@@ -1084,10 +1084,9 @@ body {
 .grs-tab-note code { padding: 1px 5px; border-radius: 4px; background: #f2f1eb; color: var(--pc-ink); font-size: 11px; }
 .grs-field-controls { display: flex; flex-direction: column; gap: 8px; padding: 11px 14px; margin-bottom: 11px; border-radius: 10px; border: 1px solid var(--pc-line); background: #faf9f5; }
 .grs-field-controls-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--pc-ink); }
-.grs-field-controls-row.is-protected { padding-top: 8px; border-top: 1px dashed var(--pc-line); color: var(--pc-accent-dark); }
 .grs-field-controls-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
 .grs-controls-title { font-size: 11px; font-weight: 700; color: var(--pc-muted); margin-right: 4px; }
-.grs-field-controls-row.is-protected .grs-controls-title { color: var(--pc-accent-dark); }
+.grs-field-note { margin: 0; padding-top: 7px; border-top: 1px dashed var(--pc-line); font-size: 11px; color: var(--pc-muted); line-height: 1.5; }
 .grs-field-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 11px; }
 .grs-field-filters button { min-height: 30px; padding: 4px 10px; border: 1px solid var(--pc-line); border-radius: 999px; background: #fff; color: var(--pc-muted); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .grs-field-filters button:hover { border-color: #d6b692; color: var(--pc-ink); }

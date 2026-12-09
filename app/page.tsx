@@ -2929,10 +2929,10 @@ async function confirmUpdatePrices() {
       name: 'ชื่อสินค้า',
       category: 'หมวดหมู่',
       license: 'ทะเบียนสินค้า',
-      photo: 'รูปสินค้า',
+      photo: 'เติมรูป (DB ว่าง)',
       branch: 'สาขา',
       branchPrice: 'ราคาสาขา GRAB',
-      dbPrice: 'ราคา DB / Cloud',
+      dbPrice: 'เติมราคา DB (ว่าง)',
     }
 
     const newRows = grabRealSyncPlan.newItems.map(item => ({
@@ -4984,10 +4984,10 @@ async function confirmUpdatePrices() {
           name: 'ชื่อสินค้า',
           category: 'หมวดหมู่',
           license: 'ทะเบียน',
-          photo: 'รูปสินค้า',
+          photo: 'เติมรูป (ว่าง)',
           branch: 'สาขา',
           branchPrice: 'ราคาสาขา',
-          dbPrice: 'ราคา DB',
+          dbPrice: 'เติมราคา DB (ว่าง)',
         }
         const totalAbsentCount = plan
           ? plan.uploadedBranches.reduce((sum, branch) => sum + (plan.absentByBranch[branch]?.length ?? 0), 0)
@@ -5352,13 +5352,10 @@ async function confirmUpdatePrices() {
                             <label><input type="checkbox" checked={grabRealSyncFieldOptions.branchPrice} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, branchPrice: e.target.checked }))} />ราคาสาขา GRAB ({plan.fieldCounts.branchPrice})</label>
                             <label><input type="checkbox" checked={grabRealSyncFieldOptions.branch} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, branch: e.target.checked }))} />เพิ่มสาขา ({plan.fieldCounts.branch})</label>
                             <label><input type="checkbox" checked={grabRealSyncFieldOptions.license} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, license: e.target.checked }))} />ทะเบียนสินค้า ({plan.fieldCounts.license})</label>
-                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.photoFillEmpty} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, photoFillEmpty: e.target.checked }))} />เติมรูปเมื่อ DB ว่าง ({plan.fieldCounts.photoFillEmpty})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.photoFillEmpty} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, photoFillEmpty: e.target.checked }))} />เติมรูปเมื่อ DB ว่าง ({plan.fieldCounts.photo})</label>
+                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.dbPriceFillEmpty} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, dbPriceFillEmpty: e.target.checked }))} />เติมราคา DB เมื่อว่าง ({plan.fieldCounts.dbPrice})</label>
                           </div>
-                          <div className="grs-field-controls-row is-protected">
-                            <span className="grs-controls-title">ปกป้องข้อมูลเดิม (ปิดไว้เป็นค่าเริ่มต้น):</span>
-                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.photoOverwrite} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, photoOverwrite: e.target.checked }))} />เขียนทับรูปเดิมใน DB ({plan.fieldCounts.photoOverwrite})</label>
-                            <label><input type="checkbox" checked={grabRealSyncFieldOptions.dbPrice} disabled={grabRealSyncSaving} onChange={e => setGrabRealSyncFieldOptions(prev => ({ ...prev, dbPrice: e.target.checked }))} />เขียนทับราคา DB / Cloud ({plan.fieldCounts.dbPrice})</label>
-                          </div>
+                          <p className="grs-field-note">ราคา DB / Cloud และรูปสินค้าที่มีอยู่แล้วใน DB จะไม่ถูกนำมาเทียบหรือเขียนทับข้ามสาขา (ระบบอัปเดตเฉพาะราคาแยกสาขา SRC / SSS / KKL และเติมให้เฉพาะรายการที่ยังว่าง)</p>
                         </div>
 
                         <div className="grs-field-filters" role="group" aria-label="กรองตามฟิลด์ที่ไม่ตรงกัน">
@@ -5460,12 +5457,8 @@ async function confirmUpdatePrices() {
                                             )}
                                             {item.diffs.photo && (
                                               <div className="grs-diff-row">
-                                                <span className="grs-diff-label">{item.diffs.photo.isOverwrite ? 'รูป (มีเดิมใน DB)' : 'รูป (DB ว่าง)'}</span>
-                                                <span className="grs-diff-old">
-                                                  {item.diffs.photo.dbValue ? (
-                                                    <a className="grs-photo-link" href={item.diffs.photo.dbValue} target="_blank" rel="noopener noreferrer">ลิงก์เดิม</a>
-                                                  ) : '(ว่าง)'}
-                                                </span>
+                                                <span className="grs-diff-label">รูป (DB ว่าง)</span>
+                                                <span className="grs-diff-old">(ว่าง)</span>
                                                 <span className="grs-diff-arrow">→</span>
                                                 <span className="grs-diff-new">
                                                   <a className="grs-photo-link" href={item.diffs.photo.grabValue} target="_blank" rel="noopener noreferrer">รูป GRAB</a>
@@ -5474,8 +5467,8 @@ async function confirmUpdatePrices() {
                                             )}
                                             {item.diffs.dbPrice && (
                                               <div className="grs-diff-row is-subtle">
-                                                <span className="grs-diff-label">ราคา DB/Cloud</span>
-                                                <span className="grs-diff-old">{item.diffs.dbPrice.dbPrice !== null ? formatMoney(item.diffs.dbPrice.dbPrice) : '(ว่าง)'}</span>
+                                                <span className="grs-diff-label">ราคา DB (ว่าง)</span>
+                                                <span className="grs-diff-old">(ว่าง)</span>
                                                 <span className="grs-diff-arrow">→</span>
                                                 <span className="grs-diff-new">{formatMoney(item.diffs.dbPrice.grabPrice)}</span>
                                               </div>
@@ -5488,7 +5481,7 @@ async function confirmUpdatePrices() {
                                           ) : patchKeys.length > 0 ? (
                                             <span className="gd-pill is-clean">อัปเดต {patchKeys.length} ฟิลด์</span>
                                           ) : (
-                                            <span className="gd-pill is-empty" title="ฟิลด์ที่ต่างถูกปิดการเขียนทับอยู่ด้านบน">ป้องกันไว้ (ไม่ทับ)</span>
+                                            <span className="gd-pill is-empty">ปิดฟิลด์ไว้</span>
                                           )}
                                         </td>
                                       </tr>

@@ -155,16 +155,17 @@ test('duplicate SKUs are isolated, skipped by default, protected from Full Sync 
   assert.equal(planResolved.diffItems[0].diffs.branchPrices[0].grabPrice, 390)
 })
 
-test('buildGrabRealSyncPlan and buildGrabRealSyncMutations protect existing Drive photos & DB prices by default and merge multi-branch files cleanly', () => {
+test('buildGrabRealSyncPlan and buildGrabRealSyncMutations preserve existing DB photos & DB prices across branches, filling only empty DB fields', () => {
   const srcFile = syncMod.parseGrabRealCsv('src.csv', makeGrabCsv([
     grabRow({ sku: '001', name: 'New Zero Price', price: '0', category: 'ยา', license: '➥ ทะเบียน001', photo: 'https://huawei-food-cms.grab.com/001.jpg', storeId: '3-C3JVCCKYNU23TA' }),
-    grabRow({ sku: '002', name: 'Existing Drive Photo', price: '150', category: 'ยา', license: '', photo: 'https://huawei-food-cms.grab.com/002.jpg', storeId: '3-C3JVCCKYNU23TA' }),
-    grabRow({ sku: '003', name: 'Existing Empty Photo', price: '200', category: 'วิตามิน', license: '➥ ทะเบียน003', photo: 'https://huawei-food-cms.grab.com/003.jpg', storeId: '3-C3JVCCKYNU23TA' }),
-    grabRow({ sku: '004', name: 'Matched', price: '99', category: 'ยา', license: '➥ ทะเบียน004', photo: 'https://huawei-food-cms.grab.com/004.jpg', storeId: '3-C3JVCCKYNU23TA' }),
+    grabRow({ sku: '002', name: 'Existing Drive Photo', price: '150', category: 'ยา', license: '', photo: 'https://huawei-food-cms.grab.com/src-002.jpg', storeId: '3-C3JVCCKYNU23TA' }),
+    grabRow({ sku: '003', name: 'Existing Empty Photo & DB Price', price: '200', category: 'วิตามิน', license: '➥ ทะเบียน003', photo: 'https://huawei-food-cms.grab.com/003.jpg', storeId: '3-C3JVCCKYNU23TA' }),
+    grabRow({ sku: '004', name: 'Already Synced Branch Differs From DB Price & Photo', price: '150', category: 'ยา', license: '➥ ทะเบียน004', photo: 'https://huawei-food-cms.grab.com/src-004.jpg', storeId: '3-C3JVCCKYNU23TA' }),
   ]))
   const kklFile = syncMod.parseGrabRealCsv('kkl.csv', makeGrabCsv([
     grabRow({ sku: '001', name: 'New Zero Price', price: '10', category: 'ยา', license: '➥ ทะเบียน001', photo: 'https://huawei-food-cms.grab.com/001.jpg', storeId: '3-C7AAJUMCGAE3RE' }),
-    grabRow({ sku: '002', name: 'Existing Drive Photo KKL', price: '160', category: 'ยา', license: '', photo: 'https://huawei-food-cms.grab.com/002.jpg', storeId: '3-C7AAJUMCGAE3RE' }),
+    grabRow({ sku: '002', name: 'Existing Drive Photo KKL', price: '160', category: 'ยา', license: '', photo: 'https://huawei-food-cms.grab.com/kkl-002.jpg', storeId: '3-C7AAJUMCGAE3RE' }),
+    grabRow({ sku: '004', name: 'Already Synced Branch Differs From DB Price & Photo', price: '165', category: 'ยา', license: '➥ ทะเบียน004', photo: 'https://huawei-food-cms.grab.com/kkl-004.jpg', storeId: '3-C7AAJUMCGAE3RE' }),
   ]))
 
   const dbProducts = [
@@ -181,23 +182,25 @@ test('buildGrabRealSyncPlan and buildGrabRealSyncMutations protect existing Driv
     },
     {
       'รหัสสินค้า (SKU NUMBER)': '003',
-      '*ชื่อสินค้า (NAME)': 'Existing Empty Photo',
+      '*ชื่อสินค้า (NAME)': 'Existing Empty Photo & DB Price',
       'หมวดหมู่สินค้า (CATEGORIES)': 'ยา',
-      '*ราคาสินค้า': 200,
+      '*ราคาสินค้า': null,
       '*เลขที่ใบอนุญาตโฆษณา': '',
       '*รูปภาพสินค้า': '',
       branch: 'src',
       src_price: 200,
     },
     {
+      // Branch prices already match SRC (150) & KKL (165), while shared *ราคาสินค้า (99) & Google Drive photo differ -> MUST be matched (zero cross-branch ping-pong!)
       'รหัสสินค้า (SKU NUMBER)': '004',
-      '*ชื่อสินค้า (NAME)': 'Matched',
+      '*ชื่อสินค้า (NAME)': 'Already Synced Branch Differs From DB Price & Photo',
       'หมวดหมู่สินค้า (CATEGORIES)': 'ยา',
       '*ราคาสินค้า': 99,
       '*เลขที่ใบอนุญาตโฆษณา': '➥ ทะเบียน004',
-      '*รูปภาพสินค้า': 'https://huawei-food-cms.grab.com/004.jpg',
-      branch: 'src',
-      src_price: 99,
+      '*รูปภาพสินค้า': 'https://drive.google.com/file/d/existingDrive004/view?usp=sharing',
+      branch: 'kkl,src',
+      src_price: 150,
+      kkl_price: 165,
     },
   ]
 
@@ -206,17 +209,21 @@ test('buildGrabRealSyncPlan and buildGrabRealSyncMutations protect existing Driv
   assert.equal(plan.diffItems.length, 2)
   assert.equal(plan.matchedItems.length, 1)
   assert.equal(plan.matchedItems[0].sku, '004')
+  assert.equal(plan.fieldCounts.photo, 1)
+  assert.equal(plan.fieldCounts.dbPrice, 1)
 
   const diff002 = plan.diffItems.find(item => item.sku === '002')
-  // Empty Col J must NOT wipe existing DB license
+  // Empty Col J must NOT wipe existing DB license; existing Drive photo and existing DB price are NEVER flagged as diffs
   assert.equal(diff002.diffs.license, undefined)
-  assert.equal(diff002.diffs.photo.isOverwrite, true)
-  assert.equal(diff002.diffs.photo.isFillEmpty, false)
+  assert.equal(diff002.diffs.photo, undefined)
+  assert.equal(diff002.diffs.dbPrice, undefined)
   assert.equal(diff002.diffs.branch.nextBranchValue, 'kkl,src,sss')
-  assert.equal(diff002.merged.crossBranchConflicts.length, 1)
+  // Cross-branch conflict records name difference only (not per-branch Grab photo URLs)
+  assert.deepEqual(diff002.merged.crossBranchConflicts.map(c => c.field), ['name'])
 
   const diff003 = plan.diffItems.find(item => item.sku === '003')
-  assert.equal(diff003.diffs.photo.isFillEmpty, true)
+  assert.equal(diff003.diffs.photo.grabValue, 'https://huawei-food-cms.grab.com/003.jpg')
+  assert.equal(diff003.diffs.dbPrice.grabPrice, 200)
   assert.equal(diff003.diffs.license.grabValue, '➥ ทะเบียน003')
 
   const defaultMutations = syncMod.buildGrabRealSyncMutations(plan, {
@@ -234,7 +241,7 @@ test('buildGrabRealSyncPlan and buildGrabRealSyncMutations protect existing Driv
   assert.equal(defaultMutations.inserts[0].kkl_price, 10)
   assert.equal(defaultMutations.inserts[0].branch, 'kkl,src')
 
-  // Existing 002: keeps Google Drive photo and DB price untouched by default!
+  // Existing 002: updates branch & per-branch prices only, never touches existing Drive photo or existing DB price
   const patch002 = defaultMutations.updates.find(u => u.sku === '002').patch
   assert.equal(patch002['*รูปภาพสินค้า'], undefined)
   assert.equal(patch002['*ราคาสินค้า'], undefined)
@@ -242,21 +249,19 @@ test('buildGrabRealSyncPlan and buildGrabRealSyncMutations protect existing Driv
   assert.equal(patch002.src_price, 150)
   assert.equal(patch002.kkl_price, 160)
 
-  // Existing 003: fills empty photo, updates category and license
+  // Existing 003: fills empty photo and empty DB price, updates category and license
   const patch003 = defaultMutations.updates.find(u => u.sku === '003').patch
   assert.equal(patch003['*รูปภาพสินค้า'], 'https://huawei-food-cms.grab.com/003.jpg')
+  assert.equal(patch003['*ราคาสินค้า'], 200)
   assert.equal(patch003['หมวดหมู่สินค้า (CATEGORIES)'], 'วิตามิน')
   assert.equal(patch003['*เลขที่ใบอนุญาตโฆษณา'], '➥ ทะเบียน003')
 
-  // When user opts in to overwrite photos & DB price
-  const optInMutations = syncMod.buildGrabRealSyncMutations(plan, {
-    selectedNewSkus: new Set(),
-    selectedDiffSkus: new Set(['002']),
-    fields: { ...syncMod.DEFAULT_GRAB_REAL_SYNC_FIELD_OPTIONS, photoOverwrite: true, dbPrice: true },
-    fullBranchSync: false,
-  })
-  assert.equal(optInMutations.updates[0].patch['*รูปภาพสินค้า'], 'https://huawei-food-cms.grab.com/002.jpg')
-  assert.equal(optInMutations.updates[0].patch['*ราคาสินค้า'], 150)
+  // Uploading KKL separately after SRC sync never causes ping-pong on SKU 004
+  const kklOnlyAfterSync = syncMod.buildGrabRealSyncPlan({ kkl: kklFile }, dbProducts)
+  assert.equal(kklOnlyAfterSync.matchedItems.some(i => i.sku === '004'), true)
+  assert.equal(kklOnlyAfterSync.diffItems.some(i => i.sku === '004'), false)
+  assert.equal(kklOnlyAfterSync.fieldCounts.dbPrice, 0)
+  assert.equal(kklOnlyAfterSync.fieldCounts.photo, 0)
 })
 
 function loadProductsApi(initialRows, options = {}) {
