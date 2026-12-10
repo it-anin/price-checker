@@ -547,3 +547,46 @@ test('processGrabTemplate suppresses only chosen PENDING SKUs and keeps unchecke
   assert.equal(rows[2][4], '8'); assert.equal(rows[2][15], 'in stock')
   assert.equal(rows[3][4], '8'); assert.equal(rows[3][15], 'in stock')
 })
+
+test('collectMissingPendingForBranch skips existing manual/auto SKUs in the target branch, keeps leading zeroes and other-branch SKUs, and guards null sets', () => {
+  const entries = normalize([
+    { sku: '00001', branches: ['SRC'], manualBranches: ['SRC'], autoPriceBranches: [] },
+    { sku: '00002', branches: ['SRC'], manualBranches: [], autoPriceBranches: ['SRC'] },
+    { sku: '00003', branches: ['KKL', 'WRD'], manualBranches: ['KKL', 'WRD'], autoPriceBranches: [] },
+    { sku: '00004', branches: [], manualBranches: [], autoPriceBranches: [], resolvedPrices: { src: { grabCents: 100, promaxxCents: 120 } } },
+  ])
+  const sets = engine.pendingSkuSets(entries)
+  const items = [
+    { sku: '00001', name: 'already manual in src' },
+    { sku: '00002', name: 'already auto in src' },
+    { sku: ' 00003 ', name: 'only in kkl' },
+    { sku: '00003', name: 'duplicate ignored' },
+    { sku: '00004', name: '' },
+    { sku: '00004', name: 'reopen closed src' },
+    { sku: '   ', name: 'blank sku' },
+    { sku: '00099\u200b', name: '  new leading zero  ' },
+  ]
+
+  const missingSrc = pending.collectMissingPendingForBranch(items, 'src', sets)
+  assert.deepEqual(missingSrc.skus, ['00003', '00004', '00099'])
+  assert.deepEqual([...missingSrc.names.entries()], [
+    ['00003', 'only in kkl'],
+    ['00004', 'reopen closed src'],
+    ['00099', 'new leading zero'],
+  ])
+
+  const missingKkl = pending.collectMissingPendingForBranch(items, 'kkl', sets)
+  assert.deepEqual(missingKkl.skus, ['00001', '00002', '00004', '00099'])
+
+  // Loading or error state (null sets) must return empty candidates so writes stay blocked.
+  const unavailable = pending.collectMissingPendingForBranch(items, 'src', null)
+  assert.deepEqual(unavailable.skus, [])
+  assert.equal(unavailable.names.size, 0)
+
+  // Quick-add into SRC merges without dropping KKL/WRD and explicitly reopens closed SRC branch 00004.
+  const added = pending.mutatePendingEntries(entries, { kind: 'add', skus: missingSrc.skus, branches: ['src'] }).entries
+  assert.deepEqual(added.find(e => e.sku === '00003').branches, ['SRC', 'KKL', 'WRD'])
+  assert.deepEqual(added.find(e => e.sku === '00004').branches, ['SRC'])
+  assert.equal(added.find(e => e.sku === '00004').resolvedPrices, undefined)
+  assert.deepEqual(added.find(e => e.sku === '00099').branches, ['SRC'])
+})

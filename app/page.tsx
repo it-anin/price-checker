@@ -10,7 +10,7 @@ import { loadAgentLastSeen, loadMssqlStock, requestLiveStock, waitForStockReques
 import { agentOnline, requestStatusText } from '../lib/stock-live'
 import { saveGrabTemplate } from '../lib/grab-template-source'
 import { GRAB_CHANGE_LABELS, grabChangesCsv, grabCsvWithBom, type SavedGrabReview } from '../lib/grab-template-review'
-import { buildPendingPriceChecks, comparePendingPrices, filterPendingBranchEntries, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, selectPendingRunSkuSets, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot, type PendingViewFilter } from '../lib/pending-sku'
+import { buildPendingPriceChecks, collectMissingPendingForBranch, comparePendingPrices, filterPendingBranchEntries, mutatePendingEntries, parsePendingInput, pendingBranchCoverage, pendingManualBranches, pendingPricePair, readTemplateNames, samePendingStockMembership, selectPendingRunSkuSets, type PendingMutation, type PendingPriceCheck, type PendingSkuEntry, type PendingSnapshot, type PendingViewFilter } from '../lib/pending-sku'
 import { GRAB_DUPLICATE_BRANCHES, analyzeGrabMenuDuplicates, collectMissingPendingSkus, filterGrabMenuDuplicateGroups, filterGrabMenuDuplicateGroupsByPending, getGrabDuplicateRowPendingStatus, indexPendingEntriesBySku, type GrabDuplicatePendingFilter, type GrabMenuDuplicateBranch, type GrabMenuDuplicateFilter, type GrabMenuDuplicateReport } from '../lib/grab-menu-duplicates'
 import { DEFAULT_GRAB_REAL_SYNC_FIELD_OPTIONS, buildGrabRealSyncMutations, buildGrabRealSyncPlan, buildPatchForDiffItem, parseGrabRealCsv, type GrabRealBranchFile, type GrabRealSyncField, type GrabRealSyncFieldOptions } from '../lib/grab-real-sync'
 
@@ -278,6 +278,8 @@ export default function Home() {
   const [pendingPromaxxReview, setPendingPromaxxReview] = useState<PendingPromaxxReview | null>(null)
   const pendingPromaxxRequest = useRef(0)
   const [pendingProduct, setPendingProduct] = useState<{ sku: string; name: string } | null>(null)
+  const [priceCheckPendingSavingTarget, setPriceCheckPendingSavingTarget] = useState<string | null>(null)
+  const [priceCheckPendingNotice, setPriceCheckPendingNotice] = useState('')
   const [pendingInput, setPendingInput] = useState('')
   const [pendingSelectedBranches, setPendingSelectedBranches] = useState<Record<EngineBranch, boolean>>({ src: true, sss: true, kkl: true })
   const [pendingTab, setPendingTab] = useState<EngineBranch>('src')
@@ -2762,6 +2764,50 @@ async function confirmUpdatePrices() {
     }
   }
 
+  async function handleAddPriceCheckSkusToPending(
+    branchesToAdd: EngineBranch[],
+    skus: string[],
+    fallbackNames: Map<string, string> | undefined,
+    options: { confirm: boolean; targetKey: string; scopeLabel: string },
+  ) {
+    if (!grabAdminUser) {
+      setPendingAuthOpen(true)
+      setGrabAdminError('')
+      return
+    }
+    if (pendingLoading || !pendingReadyRef.current || engineBusyRef.current) return
+    const uniqueBranches = ENGINE_BRANCHES.filter(branch => branchesToAdd.includes(branch))
+    const uniqueSkus = [...new Set(skus.map(normalizeStockSku).filter(Boolean))]
+    if (!uniqueBranches.length || !uniqueSkus.length) return
+    const branchText = uniqueBranches.map(branch => branch.toUpperCase()).join(', ')
+    if (options.confirm) {
+      const ok = await notifyPopup(
+        `ยืนยันเพิ่ม${options.scopeLabel} ${uniqueSkus.length.toLocaleString('th-TH')} SKU เข้า PENDING สาขา ${branchText}?\nระบบจะระงับขายสินค้าเหล่านี้เฉพาะสาขา ${branchText} ในการกด RUN ครั้งถัดไป`,
+        true,
+        { title: `ยืนยันเพิ่มเข้า PENDING (${branchText})`, confirmLabel: `ยืนยันเพิ่มเข้า ${branchText}`, danger: false },
+      )
+      if (!ok) return
+      if (!grabAdminUser || pendingLoading || !pendingReadyRef.current || engineBusyRef.current) return
+    }
+    setPriceCheckPendingSavingTarget(options.targetKey)
+    setPriceCheckPendingNotice('')
+    try {
+      const saved = await editPending(
+        { kind: 'add', skus: uniqueSkus, branches: uniqueBranches },
+        { clearInput: false, fallbackNames },
+      )
+      if (saved) {
+        const message = uniqueSkus.length === 1
+          ? `เพิ่ม SKU ${uniqueSkus[0]} เข้า PENDING สาขา ${branchText} แล้ว`
+          : `เพิ่ม${options.scopeLabel} ${uniqueSkus.length.toLocaleString('th-TH')} SKU เข้า PENDING สาขา ${branchText} แล้ว`
+        setPriceCheckPendingNotice(message)
+        setStatus(message)
+      }
+    } finally {
+      setPriceCheckPendingSavingTarget(null)
+    }
+  }
+
   const grabDuplicateTotalGroups = GRAB_DUPLICATE_BRANCHES.reduce(
     (sum, branch) => sum + (grabDuplicateBranches[branch].report?.duplicateGroupCount ?? 0),
     0,
@@ -3131,6 +3177,32 @@ async function confirmUpdatePrices() {
   const productPendingError = pendingError || pendingSaveError
   const productPendingReady = Boolean(productPendingSets && !pendingLoading && !productPendingError)
   const pendingProductCoverage = pendingProduct && productPendingSets ? pendingBranchCoverage(pendingProduct.sku, productPendingSets) : null
+  const filteredMismatchProducts = filteredProducts.filter(product => priceState(product) === 'mismatch')
+  const missingMismatchForBranch = productPendingReady
+    ? collectMissingPendingForBranch(
+        filteredMismatchProducts.map(product => ({ sku: product['รหัสสินค้า (SKU NUMBER)'], name: product['*ชื่อสินค้า (NAME)'] })),
+        inspectionBranch,
+        productPendingSets,
+      )
+    : { skus: [] as string[], names: new Map<string, string>() }
+  const missingSelectedForBranch = productPendingReady && selectedSkus.size > 0
+    ? (() => {
+        const namesBySku = new Map<string, string>()
+        for (const [skuKey, check] of pendingAutoPrices.entries()) {
+          if (check.name) namesBySku.set(skuKey, check.name)
+        }
+        for (const product of products) {
+          const skuKey = normalizeStockSku(product['รหัสสินค้า (SKU NUMBER)'])
+          const name = String(product['*ชื่อสินค้า (NAME)'] ?? '').trim()
+          if (skuKey && name) namesBySku.set(skuKey, name)
+        }
+        return collectMissingPendingForBranch(
+          Array.from(selectedSkus).map(sku => ({ sku, name: namesBySku.get(normalizeStockSku(sku)) ?? '' })),
+          inspectionBranch,
+          productPendingSets,
+        )
+      })()
+    : { skus: [] as string[], names: new Map<string, string>() }
 
   const pendingCanEdit = Boolean(grabAdminUser && pendingReadyRef.current && !pendingLoading && !engineBusy)
   const pendingActiveBranch = pendingTab.toUpperCase() as 'SRC' | 'SSS' | 'KKL'
@@ -3481,7 +3553,39 @@ async function confirmUpdatePrices() {
 
             <div className="pc-table-card">
               <div className="pc-table-heading"><div><h2>{selectedSheet === 'all' ? 'สินค้าทั้งหมด' : selectedSheet}<span className="pc-count">{filteredProducts.length.toLocaleString('th-TH')}</span></h2><p>เทียบราคา GRAB <b>{branchNames[inspectionBranch]}</b> กับ PROMAXX · ราคา DB / Cloud ใช้ประกอบการตรวจสอบ</p></div><div className="pc-price-tabs" aria-label="กรองสถานะราคา"><button className={priceFilter === 'all' ? 'is-active' : ''} aria-pressed={priceFilter === 'all'} onClick={() => { setPriceFilter('all'); setPageNumber(1); resetPriceReview() }}>ทั้งหมด</button><button className={priceFilter === 'mismatch' ? 'is-active' : ''} aria-pressed={priceFilter === 'mismatch'} onClick={() => { setPriceFilter('mismatch'); setPageNumber(1); resetPriceReview() }}>ต้องตรวจ <b>{issueCount}</b></button></div></div>
-              <div className="pc-table-options"><div className="pc-branch-switch" aria-label="เลือกสาขาเปรียบเทียบ">{branches.map(branch => <button key={branch} className={inspectionBranch === branch ? 'is-active' : ''} aria-pressed={inspectionBranch === branch} disabled={savingPrice} onClick={() => { setInspectionBranch(branch); setPageNumber(1); resetPriceReview() }}>{branchNames[branch]}</button>)}</div><span className="pc-price-view"><WorkspaceIcon name="grid" />ดูราคาทุกระบบ</span></div>
+              <div className="pc-table-options">
+                <div className="pc-branch-switch" aria-label="เลือกสาขาเปรียบเทียบ">{branches.map(branch => <button key={branch} className={inspectionBranch === branch ? 'is-active' : ''} aria-pressed={inspectionBranch === branch} disabled={savingPrice} onClick={() => { setInspectionBranch(branch); setPageNumber(1); resetPriceReview() }}>{branchNames[branch]}</button>)}</div>
+                <div className="pc-table-option-actions">
+                  {productPendingError ? (
+                    <button type="button" className="pc-button pc-pending-quick-btn is-error" disabled={Boolean(engineBusy)} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />โหลด PENDING ใหม่</button>
+                  ) : productPendingReady ? (
+                    missingMismatchForBranch.skus.length > 0 ? (
+                      <button
+                        type="button"
+                        className="pc-button pc-button-primary pc-pending-quick-btn"
+                        disabled={Boolean(engineBusy) || pendingLoading}
+                        onClick={() => void handleAddPriceCheckSkusToPending(
+                          [inspectionBranch],
+                          missingMismatchForBranch.skus,
+                          missingMismatchForBranch.names,
+                          { confirm: true, targetKey: `mismatch:${inspectionBranch}`, scopeLabel: `รายการที่ราคา GRAB ${branchNames[inspectionBranch]} ไม่ตรงกับ PROMAXX` },
+                        )}
+                      >
+                        <WorkspaceIcon name="plus" />
+                        {priceCheckPendingSavingTarget === `mismatch:${inspectionBranch}`
+                          ? `กำลังเพิ่มเข้า ${branchNames[inspectionBranch]}...`
+                          : `Add ราคาไม่ตรงเข้า PENDING ${branchNames[inspectionBranch]} (${missingMismatchForBranch.skus.length.toLocaleString('th-TH')})`}
+                      </button>
+                    ) : filteredMismatchProducts.length > 0 ? (
+                      <span className="pc-pending-quick-done" role="status"><WorkspaceIcon name="check" />ราคาไม่ตรงอยู่ใน PENDING {branchNames[inspectionBranch]} ครบแล้ว</span>
+                    ) : (
+                      <span className="pc-price-view"><WorkspaceIcon name="grid" />ดูราคาทุกระบบ</span>
+                    )
+                  ) : (
+                    <span className="pc-price-view"><WorkspaceIcon name="clock" />กำลังโหลด PENDING...</span>
+                  )}
+                </div>
+              </div>
 
               {loadError && <div className="pc-load-error" role="alert"><WorkspaceIcon name="clock" /><div><strong>โหลดข้อมูลสินค้าไม่สำเร็จ</strong><p>{loadError}</p></div><button className="pc-button" onClick={() => search.trim().length >= 3 ? searchProducts(search.trim()) : loadProducts(selectedSheet)}>ลองอีกครั้ง</button></div>}
               {loading ? <div className="pc-loading" role="status" aria-label="กำลังโหลดสินค้า"><span className="pc-loading-label"><i />กำลังโหลดข้อมูลสินค้า...</span>{Array.from({ length: 6 }, (_, index) => <div className="pc-skeleton-row" key={index}><i /><span /><span /><b /></div>)}</div> : !loadError && filteredProducts.length === 0 ? <div className="pc-empty"><WorkspaceIcon name="search" /><h3>{priceFilter === 'mismatch' && products.length > 0 && !search && selectedSheet === 'all' && branchFilter === 'all' ? `ไม่พบรายการที่ราคา GRAB ${branchNames[inspectionBranch]} ไม่ตรงกับ PROMAXX` : search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? 'ไม่พบสินค้าที่ตรงกับเงื่อนไข' : 'ยังไม่มีรายการสินค้าในฐานข้อมูล'}</h3><p>{priceFilter === 'mismatch' && products.length > 0 && !search && selectedSheet === 'all' && branchFilter === 'all' ? `มีสินค้าทั้งหมดในระบบ ${products.length.toLocaleString('th-TH')} รายการ สามารถกดดูทั้งหมดหรืออัปโหลดไฟล์ GRAB จริง (.csv) เพื่อตรวจเทียบได้` : search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? 'ลองเปลี่ยนคำค้นหา สาขา หรือสถานะราคา' : 'เริ่มต้นด้วยการนำเข้าไฟล์เมนู GRAB จริง (.csv) หรือนำเข้าไฟล์ Excel'}</p><div className="grs-empty-actions">{search || priceFilter !== 'all' || selectedSheet !== 'all' || branchFilter !== 'all' ? <button className="pc-button pc-button-primary" onClick={() => { setSearch(''); setPriceFilter('all'); setSelectedSheet('all'); setBranchFilter('all'); setPageNumber(1) }}>แสดงสินค้าทั้งหมด{products.length > 0 ? ` (${products.length.toLocaleString('th-TH')})` : ''}</button> : <><button className="pc-button pc-button-primary" onClick={openGrabRealSyncModal}><WorkspaceIcon name="upload" />นำเข้า GRAB จริง (CSV)</button><button className="pc-button" onClick={() => document.getElementById('importInput')?.click()}><WorkspaceIcon name="file" />นำเข้า Excel</button></>}</div></div> : !loadError && <div className="pc-table-scroll"><table className="pc-products-table pc-expanded-prices"><thead><tr><th className="pc-checkbox-cell"><input type="checkbox" aria-label="เลือกสินค้าทั้งหมดในหน้านี้" checked={pageProducts.length > 0 && pageProducts.every(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)']))} ref={input => { if (input) input.indeterminate = pageProducts.some(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)'])) && !pageProducts.every(product => selectedSkus.has(product['รหัสสินค้า (SKU NUMBER)'])) }} onChange={event => setSelectedSkus(previous => { const next = new Set(previous); pageProducts.forEach(product => event.target.checked ? next.add(product['รหัสสินค้า (SKU NUMBER)']) : next.delete(product['รหัสสินค้า (SKU NUMBER)'])); return next })} /></th><th className="pc-product-column">สินค้า / SKU</th><th scope="col" className="pc-pending-cell" title="✓ อยู่ใน PENDING ครบ 3 สาขา · ✕ ยังไม่ครบ · คลิกดูรายละเอียด">Pending</th><th>ราคา DB / Cloud</th><th>PROMAXX</th><th>New Promaxx</th>{branches.map(branch => <th key={branch}>GRAB {branchNames[branch]}</th>)}<th>สถานะ</th><th><span className="pc-sr-only">รายละเอียด</span></th></tr></thead><tbody>{pageProducts.map(product => {
@@ -3493,14 +3597,49 @@ async function confirmUpdatePrices() {
                 return <tr key={sku} data-sku={sku} className={`${sku === inspectedSku ? 'pc-row-active' : ''} ${selectedSkus.has(sku) ? 'pc-row-checked' : ''}`} onClick={event => { if (!(event.target as HTMLElement).closest('input,button,a')) selectInspectorProduct(product) }} onMouseEnter={event => { if (image && window.matchMedia('(hover: hover) and (pointer: fine) and (min-width: 821px)').matches) setTooltip({ x: event.clientX, y: event.clientY, url: image }) }} onMouseMove={event => setTooltip(previous => previous ? { ...previous, x: event.clientX, y: event.clientY } : null)} onMouseLeave={() => setTooltip(null)}>
                   <td className="pc-checkbox-cell"><input type="checkbox" aria-label={`เลือก ${product['*ชื่อสินค้า (NAME)'] || sku}`} checked={selectedSkus.has(sku)} onChange={event => setSelectedSkus(previous => { const next = new Set(previous); event.target.checked ? next.add(sku) : next.delete(sku); return next })} /></td>
                   <td><button className="pc-product-link" aria-label={`ตรวจสินค้า ${product['*ชื่อสินค้า (NAME)'] || sku}`} disabled={savingPrice} onClick={() => selectInspectorProduct(product)}><span className="pc-product-thumb"><WorkspaceIcon name="box" />{image && <NextImage src={image} alt="" fill sizes="33px" unoptimized loading="lazy" onError={event => { event.currentTarget.hidden = true }} />}</span><span><strong>{product['*ชื่อสินค้า (NAME)'] || 'ยังไม่ระบุชื่อสินค้า'}</strong><small>{sku}</small><span className="pc-row-branches">{branches.filter(branch => hasProductBranch(product, branch)).map(branch => <i key={branch}>{branchNames[branch]}</i>)}</span></span></button></td>
-                  <td className="pc-pending-cell"><button className={`pc-pending-status ${coverage ? coverage.complete ? 'is-complete' : 'is-incomplete' : 'is-unavailable'}`} aria-label={`ดู Pending ของ SKU ${sku}: ${pendingDescription}`} title={pendingDescription} aria-haspopup="dialog" aria-expanded={pendingProduct?.sku === sku} onClick={() => { setTooltip(null); setPendingProduct({ sku, name: String(product['*ชื่อสินค้า (NAME)'] || '') }) }}><WorkspaceIcon name={coverage ? coverage.complete ? 'check' : 'close' : productPendingError ? 'alert' : 'clock'} /><small>{coverage ? `${coverage.present.length}/3` : '—'}</small></button></td>
+                  <td className="pc-pending-cell"><button className={`pc-pending-status ${coverage ? coverage.complete ? 'is-complete' : 'is-incomplete' : 'is-unavailable'}`} aria-label={`ดู Pending ของ SKU ${sku}: ${pendingDescription}`} title={pendingDescription} aria-haspopup="dialog" aria-expanded={pendingProduct?.sku === sku} onClick={() => { setTooltip(null); setPriceCheckPendingNotice(''); setPendingProduct({ sku, name: String(product['*ชื่อสินค้า (NAME)'] || '') }) }}><WorkspaceIcon name={coverage ? coverage.complete ? 'check' : 'close' : productPendingError ? 'alert' : 'clock'} /><small>{coverage ? `${coverage.present.length}/3` : '—'}</small></button></td>
                   <td className="pc-table-price">{formatMoney(product['*ราคาสินค้า'])}</td>
                   <td>{formatMoney(product.promaxx_price)}</td><td>{formatMoney(product.new_promaxx_price)}</td>{branches.map(branch => <td key={branch} className={hasProductBranch(product, branch) && pricesDiffer(product[`${branch}_price`], product.promaxx_price) ? 'pc-price-mismatch' : ''}>{hasProductBranch(product, branch) ? formatMoney(product[`${branch}_price`]) : '—'}</td>)}
                   <td><span className={`pc-status pc-status-${state}`}><WorkspaceIcon name={state === 'matched' ? 'check' : state === 'mismatch' ? 'clock' : 'tag'} />{priceLabels[state]}</span></td><td><button className="pc-row-open" aria-label={`ดูรายละเอียด ${product['*ชื่อสินค้า (NAME)'] || sku}`} disabled={savingPrice} onClick={() => selectInspectorProduct(product)}><WorkspaceIcon name="chevron" /></button></td>
                 </tr>
               })}</tbody></table></div>}
 
-              <div className="pc-table-footer"><span>{selectedSkus.size ? <button className="pc-selected-export" onClick={exportSelectedSkusXlsx}><WorkspaceIcon name="download" />ส่งออกที่เลือก ({selectedSkus.size.toLocaleString('th-TH')})</button> : `${filteredProducts.length ? (currentPage - 1) * pageSize + 1 : 0}–${Math.min(currentPage * pageSize, filteredProducts.length)} จาก ${filteredProducts.length.toLocaleString('th-TH')} รายการที่โหลด`}</span><div className="pc-pagination"><button aria-label="หน้าก่อนหน้า" disabled={currentPage === 1 || loading} onClick={() => setPageNumber(currentPage - 1)}>‹</button><span><b>{currentPage}</b> / {pageCount}</span><button aria-label="หน้าถัดไป" disabled={currentPage === pageCount || loading} onClick={() => setPageNumber(currentPage + 1)}>›</button></div></div>
+              <div className="pc-table-footer">
+                {selectedSkus.size ? (
+                  <div className="pc-selected-actions">
+                    <button type="button" className="pc-selected-export" onClick={exportSelectedSkusXlsx}><WorkspaceIcon name="download" />ส่งออกที่เลือก ({selectedSkus.size.toLocaleString('th-TH')})</button>
+                    {productPendingError ? (
+                      <button type="button" className="pc-selected-pending is-error" disabled={Boolean(engineBusy)} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />โหลด PENDING ใหม่</button>
+                    ) : productPendingReady ? (
+                      missingSelectedForBranch.skus.length > 0 ? (
+                        <button
+                          type="button"
+                          className="pc-selected-pending"
+                          disabled={Boolean(engineBusy) || pendingLoading}
+                          onClick={() => void handleAddPriceCheckSkusToPending(
+                            [inspectionBranch],
+                            missingSelectedForBranch.skus,
+                            missingSelectedForBranch.names,
+                            { confirm: true, targetKey: `selected:${inspectionBranch}`, scopeLabel: 'รายการที่เลือก' },
+                          )}
+                        >
+                          <WorkspaceIcon name="plus" />
+                          {priceCheckPendingSavingTarget === `selected:${inspectionBranch}`
+                            ? `กำลังเพิ่มเข้า ${branchNames[inspectionBranch]}...`
+                            : `Add ที่เลือกเข้า PENDING ${branchNames[inspectionBranch]} (${missingSelectedForBranch.skus.length.toLocaleString('th-TH')})`}
+                        </button>
+                      ) : (
+                        <span className="pc-selected-pending-done" role="status"><WorkspaceIcon name="check" />ที่เลือกอยู่ใน PENDING {branchNames[inspectionBranch]} ครบแล้ว</span>
+                      )
+                    ) : (
+                      <span className="pc-selected-pending-muted">กำลังโหลด PENDING...</span>
+                    )}
+                  </div>
+                ) : (
+                  <span>{`${filteredProducts.length ? (currentPage - 1) * pageSize + 1 : 0}–${Math.min(currentPage * pageSize, filteredProducts.length)} จาก ${filteredProducts.length.toLocaleString('th-TH')} รายการที่โหลด`}</span>
+                )}
+                <div className="pc-pagination"><button aria-label="หน้าก่อนหน้า" disabled={currentPage === 1 || loading} onClick={() => setPageNumber(currentPage - 1)}>‹</button><span><b>{currentPage}</b> / {pageCount}</span><button aria-label="หน้าถัดไป" disabled={currentPage === pageCount || loading} onClick={() => setPageNumber(currentPage + 1)}>›</button></div>
+              </div>
             </div>
             <div className="pc-list-footnote"><WorkspaceIcon name="tag" /><span>ราคาไม่ตรงจะแสดงทั้งสีและสถานะ เพื่อช่วยตรวจรายการได้ชัดเจน</span><button className="pc-text-button" onClick={openMissingBranches}>ดูสินค้าที่ขาดใน GRAB <WorkspaceIcon name="arrow" /></button></div>
           </section>
@@ -3571,24 +3710,75 @@ async function confirmUpdatePrices() {
         </div>
       </StudioModal>}
 
-      {pendingProduct && <StudioModal label="สถานะ Pending แยกสาขา" width={440} onClose={() => setPendingProduct(null)}>
-        <div className="pc-modal-panel">
-          <header className="pc-modal-header"><h2><WorkspaceIcon name="branch" />Pending แยกสาขา</h2><button className="pc-modal-close" aria-label="ปิดสถานะ Pending" onClick={() => setPendingProduct(null)}><WorkspaceIcon name="close" /></button></header>
-          <div className="pc-modal-body pc-pending-details">
-            <div className="pc-pending-product"><code>{pendingProduct.sku}</code><strong>{pendingProduct.name || 'ยังไม่ระบุชื่อสินค้า'}</strong></div>
-            {productPendingReady && pendingProductCoverage ? <>
-              <p className={`pc-pending-summary ${pendingProductCoverage.complete ? 'is-complete' : 'is-incomplete'}`}>{pendingProductCoverage.complete ? 'อยู่ใน PENDING ครบทั้ง 3 สาขา' : `ยังไม่อยู่ใน PENDING: ${pendingProductCoverage.missing.map(branch => branch.toUpperCase()).join(', ')}`}</p>
-              <ul className="pc-pending-branches" aria-label="สถานะ PENDING ของแต่ละสาขา">{ENGINE_BRANCHES.map(branch => {
-                const present = pendingProductCoverage.present.includes(branch)
-                return <li key={branch} className={present ? 'is-pending' : 'is-missing'}><WorkspaceIcon name={present ? 'check' : 'close'} /><strong>{branch.toUpperCase()}</strong><span>{present ? 'อยู่ใน PENDING' : 'ยังไม่อยู่ใน PENDING'}</span></li>
-              })}</ul>
-              <p className="pc-pending-note">รวมรายการที่เพิ่มเองและรายการอัตโนมัติ เฉพาะ SRC, KKL และ SSS</p>
-              {pendingAutoStatus.loaded && !pendingAutoStatus.saved && <p className="pc-pending-note">รวมผลตรวจอัตโนมัติในหน้านี้ที่ยังไม่ได้บันทึก เข้าสู่ระบบเพื่อบันทึก PENDING</p>}
-            </> : productPendingError ? <p className="pe-error" role="alert">{productPendingError}</p> : <p className="pc-pending-note" role="status">กำลังโหลด PENDING SKU UPDATE...</p>}
+      {pendingProduct && (() => {
+        const pendingSkuKey = normalizeStockSku(pendingProduct.sku)
+        const pendingCheck = pendingAutoPrices.get(pendingSkuKey)
+        const pendingProductRow = products.find(item => normalizeStockSku(item['รหัสสินค้า (SKU NUMBER)']) === pendingSkuKey)
+        const pendingFallbackNames = pendingProduct.name ? new Map([[pendingSkuKey, pendingProduct.name]]) : undefined
+        const branchHasPromaxxMismatch = (branch: EngineBranch) => {
+          if (pendingCheck) return pendingCheck.states[branch] === 'diff'
+          return Boolean(pendingProductRow && hasProductBranch(pendingProductRow, branch) && pricesDiffer(pendingProductRow[`${branch}_price`], pendingProductRow.promaxx_price))
+        }
+        const addAllTargetKey = `modal-all:${pendingSkuKey}`
+        const missingBranches = pendingProductCoverage?.missing ?? []
+        const missingBranchText = missingBranches.map(branch => branch.toUpperCase()).join(', ')
+        return <StudioModal label="สถานะ Pending แยกสาขา" width={520} onClose={() => { setPendingProduct(null); setPriceCheckPendingNotice('') }}>
+          <div className="pc-modal-panel">
+            <header className="pc-modal-header"><h2><WorkspaceIcon name="branch" />Pending แยกสาขา</h2><button className="pc-modal-close" aria-label="ปิดสถานะ Pending" onClick={() => { setPendingProduct(null); setPriceCheckPendingNotice('') }}><WorkspaceIcon name="close" /></button></header>
+            <div className="pc-modal-body pc-pending-details">
+              <div className="pc-pending-product"><code>{pendingProduct.sku}</code><strong>{pendingProduct.name || 'ยังไม่ระบุชื่อสินค้า'}</strong></div>
+              {productPendingReady && pendingProductCoverage ? <>
+                <p className={`pc-pending-summary ${pendingProductCoverage.complete ? 'is-complete' : 'is-incomplete'}`}>{pendingProductCoverage.complete ? 'อยู่ใน PENDING ครบทั้ง 3 สาขา' : `ยังไม่อยู่ใน PENDING: ${missingBranchText}`}</p>
+                <ul className="pc-pending-branches" aria-label="สถานะ PENDING ของแต่ละสาขา">{ENGINE_BRANCHES.map(branch => {
+                  const present = pendingProductCoverage.present.includes(branch)
+                  const branchCode = branch.toUpperCase()
+                  const mismatch = branchHasPromaxxMismatch(branch)
+                  const branchTargetKey = `modal:${branch}:${pendingSkuKey}`
+                  const savingBranch = priceCheckPendingSavingTarget === branchTargetKey
+                  return <li key={branch} className={present ? 'is-pending' : 'is-missing'}>
+                    <WorkspaceIcon name={present ? 'check' : 'close'} />
+                    <div className="pc-pending-branch-info">
+                      <div className="pc-pending-branch-head">
+                        <strong>{branchCode}</strong>
+                        {mismatch && <em className="pc-pending-branch-tag">ราคาไม่ตรง PROMAXX</em>}
+                      </div>
+                      <small>{present ? 'อยู่ใน PENDING แล้ว' : 'ยังไม่อยู่ใน PENDING'}</small>
+                    </div>
+                    {present
+                      ? <span className="pc-pending-branch-state">อยู่ใน PENDING</span>
+                      : <button
+                          type="button"
+                          className="pc-button pc-pending-branch-add"
+                          disabled={Boolean(engineBusy) || pendingLoading}
+                          aria-label={`เพิ่ม SKU ${pendingProduct.sku} เข้า PENDING สาขา ${branchCode}`}
+                          onClick={() => void handleAddPriceCheckSkusToPending([branch], [pendingSkuKey], pendingFallbackNames, { confirm: false, targetKey: branchTargetKey, scopeLabel: `SKU ${pendingProduct.sku}` })}
+                        >
+                          <WorkspaceIcon name="plus" />
+                          {savingBranch ? 'กำลังเพิ่ม...' : `Add เข้า ${branchCode}`}
+                        </button>}
+                  </li>
+                })}</ul>
+                {priceCheckPendingNotice && <p className="pc-pending-action-ok" role="status"><WorkspaceIcon name="check" />{priceCheckPendingNotice}</p>}
+                <p className="pc-pending-note">รวมรายการที่เพิ่มเองและรายการอัตโนมัติ เฉพาะ SRC, KKL และ SSS · กด Add เพื่อเพิ่มเข้า PENDING เฉพาะสาขาที่ต้องการได้ทันที</p>
+                {pendingAutoStatus.loaded && !pendingAutoStatus.saved && <p className="pc-pending-note">รวมผลตรวจอัตโนมัติในหน้านี้ที่ยังไม่ได้บันทึก เข้าสู่ระบบเพื่อบันทึก PENDING</p>}
+              </> : productPendingError ? <p className="pe-error" role="alert">{productPendingError}</p> : <p className="pc-pending-note" role="status">กำลังโหลด PENDING SKU UPDATE...</p>}
+            </div>
+            <footer className="pc-modal-footer">
+              {productPendingError && <button type="button" className="pc-button" disabled={Boolean(engineBusy)} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />ลองโหลด PENDING อีกครั้ง</button>}
+              {productPendingReady && missingBranches.length > 1 && <button
+                type="button"
+                className="pc-button pc-button-primary"
+                disabled={Boolean(engineBusy) || pendingLoading}
+                onClick={() => void handleAddPriceCheckSkusToPending(missingBranches, [pendingSkuKey], pendingFallbackNames, { confirm: false, targetKey: addAllTargetKey, scopeLabel: `SKU ${pendingProduct.sku}` })}
+              >
+                <WorkspaceIcon name="plus" />
+                {priceCheckPendingSavingTarget === addAllTargetKey ? 'กำลังเพิ่ม...' : `Add ทุกสาขาที่ขาด (${missingBranchText})`}
+              </button>}
+              <button type="button" className="pc-button" onClick={() => { setPendingProduct(null); setPriceCheckPendingNotice('') }}>ปิด</button>
+            </footer>
           </div>
-          <footer className="pc-modal-footer">{productPendingError && <button className="pc-button" disabled={Boolean(engineBusy)} onClick={() => void refreshPendingCard()}><WorkspaceIcon name="refresh" />ลองโหลด PENDING อีกครั้ง</button>}<button className="pc-button" onClick={() => setPendingProduct(null)}>ปิด</button></footer>
-        </div>
-      </StudioModal>}
+        </StudioModal>
+      })()}
 
       {showGrabModal && (() => {
         const closeGrabModal = () => {

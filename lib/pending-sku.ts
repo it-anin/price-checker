@@ -114,6 +114,36 @@ export function pendingBranchCoverage(sku: unknown, sets: Record<EngineBranch, S
   return { present, missing, complete: missing.length === 0 }
 }
 
+export interface PendingQuickAddCandidates {
+  skus: string[]
+  names: Map<string, string>
+}
+
+export function collectMissingPendingForBranch(
+  items: ReadonlyArray<{ sku: unknown; name?: unknown }>,
+  branch: EngineBranch,
+  sets: Record<EngineBranch, ReadonlySet<string>> | null,
+): PendingQuickAddCandidates {
+  const skus: string[] = []
+  const names = new Map<string, string>()
+  if (!sets) return { skus, names }
+  const existing = sets[branch]
+  const seen = new Set<string>()
+  for (const item of items) {
+    const sku = normalizeStockSku(item.sku)
+    if (!sku || existing.has(sku)) continue
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    if (!seen.has(sku)) {
+      seen.add(sku)
+      skus.push(sku)
+      if (name) names.set(sku, name)
+    } else if (name && !names.has(sku)) {
+      names.set(sku, name)
+    }
+  }
+  return { skus, names }
+}
+
 function matchesPendingViewFilter(
   entry: PendingSkuEntry,
   branch: EngineBranch,
